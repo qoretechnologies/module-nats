@@ -81,6 +81,10 @@ struct MicroServiceState {
     microService* release_on_done = nullptr;
     //! set when the connection of the service was closed or destroyed, which released the service
     bool conn_closed = false;
+#ifdef DEBUG
+    //! Debug-only: signalled when the done handler has set \c done
+    std::condition_variable done_cond;
+#endif
     //! the tracker of the connection, told when the done handler has run
     std::shared_ptr<NatsMicroServiceTracker> tracker;
 };
@@ -105,10 +109,22 @@ public:
         return closed;
     }
 
-    //! Adds a service whose done handler cnats will call; the caller holds the lock
-    DLLLOCAL void add(const std::shared_ptr<MicroServiceState>& state) {
+    //! Reserves room for a service, so that add() cannot fail; the caller holds the lock
+    DLLLOCAL void reserve() {
+        live.reserve(live.size() + 1);
+    }
+
+    //! Adds a service; the caller holds the lock and called reserve()
+    /** @param done true if the done handler of the service has already run (cnats stopped it, for example because
+        the connection was closed by the server, before the tracker was set in its state), in which case the close
+        does not wait for it
+    */
+    DLLLOCAL void add(const std::shared_ptr<MicroServiceState>& state, bool done) {
+        assert(live.size() < live.capacity());
         live.push_back(state);
-        ++pending;
+        if (!done) {
+            ++pending;
+        }
     }
 
     //! Removes the service of an object that is destroyed, if the connection still has it
@@ -119,6 +135,11 @@ public:
 
     //! Marks the connection closed, and returns its services that have an object
     DLLLOCAL std::vector<std::shared_ptr<MicroServiceState>> close();
+
+#ifdef DEBUG
+    //! Debug-only: sets the code that a close calls when it starts waiting for the done handlers; nullptr clears it
+    DLLLOCAL static void setDebugWaitHook(ResolvedCallReferenceNode* code, ExceptionSink* xsink);
+#endif
 
     //! Waits until the done handlers of all services of the connection have run
     /** Called after the connection is closed, which closes every subscription of the services, so that every done
@@ -186,6 +207,14 @@ public:
         @param conn_closed true if the connection of the service is closed, which released the service
     */
     DLLLOCAL static void releaseService(MicroServiceState& state, bool conn_closed);
+
+#ifdef DEBUG
+    //! Debug-only: makes the next service creation close its connection as cnats does, after the service is created
+    /** The connection is closed and the done handler of the service has run before the service is set up, as when
+        cnats closes the connection (for example because the server is gone) at that moment
+    */
+    DLLLOCAL static void setDebugCloseAfterCreate(bool enable);
+#endif
 
     //! Returns true if the current thread runs a request handler of a microservice or releases its handlers
     /** Such a thread cannot wait for the done handlers of the services, one of which can wait for it

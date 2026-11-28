@@ -1063,7 +1063,13 @@ int QoreNatsConnection::drain(ExceptionSink* xsink) {
     if (qore_check_cancel(xsink)) {
         return -1;
     }
-    natsStatus s = natsConnection_Drain(conn);
+    natsStatus s;
+    {
+        // an endpoint of a microservice is added either before the drain starts, so that the drain completes it, or
+        // not at all (see QoreNatsMicroService::addEndpointIntern())
+        std::unique_lock<std::mutex> tl = services->lock();
+        s = natsConnection_Drain(conn);
+    }
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to drain connection");
         return -1;

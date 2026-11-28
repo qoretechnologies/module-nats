@@ -32,6 +32,16 @@
 #include "QC_NatsKeyValueStore.h"
 #include "QC_NatsMicroService.h"
 #include "QC_NatsMicroGroup.h"
+#include "QoreNatsMicroService.h"
+
+#ifdef DEBUG
+#include <pthread.h>
+
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+#endif
 
 static void nats_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink);
 static void nats_module_ns_init(QoreNamespace* rns, QoreNamespace* qns, ExceptionSink& xsink);
@@ -142,6 +152,229 @@ static QoreValue f_dbg_with_library_lock(const QoreListNode* args, RuntimeConfig
 }
 #endif
 
+#ifdef DEBUG
+// the test hook of the module's patched copy of the C client (cmake/NatsSourcePatches.cmake), called by
+// micro_start_endpoint() when an endpoint is subscribed, before its completion handler is set; an unpatched client
+// does not define it, and the weak reference is then null
+extern "C" {
+extern void (*qore_nats_micro_endpoint_subscribed_hook)(natsConnection* nc, const char* subject)
+    __attribute__((weak));
+}
+
+// the test hook of the module's patched copy of the C client called when the garbage collector thread ends
+extern "C" {
+extern void (*qore_nats_gc_thread_exit_hook)(void) __attribute__((weak));
+}
+
+// the C client's thread API (nats.c src/natsp.h; a natsThread is a pthread_t on POSIX systems); not part of the
+// client's public API: a thread that it creates holds a reference to the library
+extern "C" {
+typedef pthread_t natsThread;
+typedef void (*natsThreadCb)(void* arg);
+natsStatus natsThread_Create(natsThread** t, natsThreadCb cb, void* arg);
+void natsThread_Detach(natsThread* t);
+void natsThread_Destroy(natsThread* t);
+}
+
+namespace {
+//! Debug-only state of the late garbage collection; see f_dbg_gc_free_after_collector_exit()
+struct DebugLateFree {
+    std::mutex m;
+    std::condition_variable cond;
+    //! set when the garbage collector thread ended
+    bool collector_ended = false;
+    //! the message that is freed after the collector thread ended
+    natsMsg* msg = nullptr;
+    //! the C client thread that frees it
+    natsThread* thread = nullptr;
+};
+
+DebugLateFree debug_late_free;
+
+// runs on the garbage collector thread when it ends
+void debug_gc_thread_exit() {
+    std::lock_guard<std::mutex> lock(debug_late_free.m);
+    debug_late_free.collector_ended = true;
+    debug_late_free.cond.notify_all();
+}
+
+// a C client thread, which holds a reference to the library, so that the library waits for it when it is closed:
+// frees its message, which is garbage collected, after the collector thread ended, as a subscription thread of the
+// client can when the library is closed
+void debug_late_free_thread(void*) {
+    natsMsg* msg;
+    natsThread* t;
+    {
+        std::unique_lock<std::mutex> lock(debug_late_free.m);
+        debug_late_free.cond.wait(lock, [] { return debug_late_free.collector_ended; });
+        msg = debug_late_free.msg;
+        debug_late_free.msg = nullptr;
+        t = debug_late_free.thread;
+        debug_late_free.thread = nullptr;
+    }
+    natsMsg_Destroy(msg);
+    natsThread_Detach(t);
+    natsThread_Destroy(t);
+}
+}
+
+//! Debug-only: frees a garbage collected object after the C client's collector thread ended, when the library is closed
+/** The object is lost unless the patched client frees the objects collected after its collector thread ended
+
+    @return \c True: the object is freed when the library is closed
+
+    @throw NATS-DEBUG-ERROR the C client is not the module's patched copy, or the thread cannot be created
+*/
+static QoreValue f_dbg_gc_free_after_collector_exit(const QoreListNode* args, RuntimeConfig& rc,
+        ExceptionSink* xsink) {
+    if (!&qore_nats_gc_thread_exit_hook) {
+        xsink->raiseException("NATS-DEBUG-ERROR", "the NATS C client is not the module's patched copy");
+        return QoreValue();
+    }
+    std::lock_guard<std::mutex> lock(debug_late_free.m);
+    if (debug_late_free.msg) {
+        xsink->raiseException("NATS-DEBUG-ERROR", "a message is already freed after the collector thread ends");
+        return QoreValue();
+    }
+    // the library is opened if no NATS object has been created yet
+    nats_library_used();
+    natsStatus s = nats_Open(-1);
+    if (s != NATS_OK) {
+        nats_error(xsink, "NATS-DEBUG-ERROR", s, "failed to open the NATS C client library");
+        return QoreValue();
+    }
+    natsMsg* msg = nullptr;
+    s = natsMsg_Create(&msg, "qore.debug", nullptr, "x", 1);
+    if (s != NATS_OK) {
+        nats_error(xsink, "NATS-DEBUG-ERROR", s, "failed to create a message");
+        return QoreValue();
+    }
+    debug_late_free.msg = msg;
+    qore_nats_gc_thread_exit_hook = debug_gc_thread_exit;
+    s = natsThread_Create(&debug_late_free.thread, debug_late_free_thread, nullptr);
+    if (s != NATS_OK) {
+        debug_late_free.msg = nullptr;
+        natsMsg_Destroy(msg);
+        nats_error(xsink, "NATS-DEBUG-ERROR", s, "failed to create a thread");
+        return QoreValue();
+    }
+    return true;
+}
+
+namespace {
+//! Debug-only state of the endpoint subscription hook; see f_dbg_micro_endpoint_subscribed_hook()
+struct DebugEndpointHook {
+    std::mutex m;
+    std::condition_variable cond;
+    //! the subject of the endpoint whose subscription triggers the hook
+    std::string subject;
+    bool armed = false;
+    //! the hook ran
+    bool triggered = false;
+    //! the closing thread checked the connection lock
+    bool checked = false;
+    //! the closing thread found the connection lock held by the subscribing thread
+    bool lock_held = false;
+    //! the thread that closes the connection
+    std::thread closer;
+};
+
+DebugEndpointHook debug_endpoint_hook;
+
+// runs on the thread that subscribes an endpoint: a close by the C client (as when the server is gone) is started
+// in another thread, which first checks if it can take the connection lock (the patched client holds it from the
+// subscription until the completion handler is set), then closes the connection; the hook returns when the check is
+// made, and, if the lock was free, when the connection is closed
+void debug_endpoint_subscribed(natsConnection* nc, const char* subject) {
+    std::unique_lock<std::mutex> lock(debug_endpoint_hook.m);
+    if (!debug_endpoint_hook.armed || debug_endpoint_hook.subject != subject) {
+        return;
+    }
+    debug_endpoint_hook.armed = false;
+    debug_endpoint_hook.triggered = true;
+    debug_endpoint_hook.closer = std::thread([nc] () {
+        // the first member of a natsConnection is its (recursive) lock, a natsMutex, which is a pthread_mutex_t on
+        // POSIX systems; not part of the client's public API
+        pthread_mutex_t* conn_lock = *reinterpret_cast<pthread_mutex_t**>(nc);
+        bool held = pthread_mutex_trylock(conn_lock) != 0;
+        if (held) {
+            std::lock_guard<std::mutex> l(debug_endpoint_hook.m);
+            debug_endpoint_hook.lock_held = true;
+            debug_endpoint_hook.checked = true;
+            debug_endpoint_hook.cond.notify_all();
+            // the close takes the lock when the subscribing thread releases it
+        } else {
+            pthread_mutex_unlock(conn_lock);
+        }
+        natsConnection_Close(nc);
+        if (!held) {
+            std::lock_guard<std::mutex> l(debug_endpoint_hook.m);
+            debug_endpoint_hook.checked = true;
+            debug_endpoint_hook.cond.notify_all();
+        }
+    });
+    debug_endpoint_hook.cond.wait(lock, [] { return debug_endpoint_hook.checked; });
+}
+}
+
+//! Debug-only: arms or disarms the endpoint subscription hook of the patched C client
+/** @param subject the subject of the endpoint whose subscription closes the connection in another thread, as the C
+    client does when the server is gone; with no argument, the hook is disarmed and the closing thread is joined
+
+    @return with no argument: \c True if the closing thread found the connection lock held while the endpoint was
+    subscribed, \c False if it closed the connection between the subscription and the setting of its completion
+    handler, or \c NOTHING if the hook did not run
+
+    @throw NATS-DEBUG-ERROR the C client is not the module's patched copy
+*/
+static QoreValue f_dbg_micro_endpoint_subscribed_hook(const QoreListNode* args, RuntimeConfig& rc,
+        ExceptionSink* xsink) {
+    if (!&qore_nats_micro_endpoint_subscribed_hook) {
+        xsink->raiseException("NATS-DEBUG-ERROR", "the NATS C client is not the module's patched copy");
+        return QoreValue();
+    }
+    const QoreStringNode* subject = get_param_value(args, 0).get<const QoreStringNode>();
+    if (subject) {
+        std::lock_guard<std::mutex> lock(debug_endpoint_hook.m);
+        debug_endpoint_hook.subject = subject->c_str();
+        debug_endpoint_hook.armed = true;
+        debug_endpoint_hook.triggered = false;
+        debug_endpoint_hook.checked = false;
+        debug_endpoint_hook.lock_held = false;
+        qore_nats_micro_endpoint_subscribed_hook = debug_endpoint_subscribed;
+        return QoreValue();
+    }
+    std::thread closer;
+    bool triggered, held;
+    {
+        std::lock_guard<std::mutex> lock(debug_endpoint_hook.m);
+        debug_endpoint_hook.armed = false;
+        closer.swap(debug_endpoint_hook.closer);
+        triggered = debug_endpoint_hook.triggered;
+        held = debug_endpoint_hook.lock_held;
+    }
+    if (closer.joinable()) {
+        closer.join();
+    }
+    return triggered ? QoreValue(held) : QoreValue();
+}
+
+//! Debug-only: makes the next microservice creation close its connection after cnats created the service
+static QoreValue f_dbg_micro_close_after_create(const QoreListNode* args, RuntimeConfig& rc, ExceptionSink* xsink) {
+    QoreNatsMicroService::setDebugCloseAfterCreate(get_param_value(args, 0).getAsBool());
+    return QoreValue();
+}
+
+//! Debug-only: sets the code that a close of a connection calls when it starts waiting for its microservices
+/** The code gets a bool: \c True if the close waits for a done handler; no argument clears the code
+*/
+static QoreValue f_dbg_micro_close_wait_hook(const QoreListNode* args, RuntimeConfig& rc, ExceptionSink* xsink) {
+    const ResolvedCallReferenceNode* code = get_param_value(args, 0).get<const ResolvedCallReferenceNode>();
+    NatsMicroServiceTracker::setDebugWaitHook(code ? code->refRefSelf() : nullptr, xsink);
+    return QoreValue();
+}
+#endif
+
 static void nats_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
     nats_module_pid = getpid();
 #ifdef _QORE_HAS_FORK_CHILD_QUICK_EXIT
@@ -216,6 +449,14 @@ static void nats_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
 #ifdef DEBUG
     NatsNs.addBuiltinVariant("dbg_with_library_lock", f_dbg_with_library_lock, QCF_NO_FLAGS, QDOM_THREAD_CONTROL,
         autoTypeInfo, 1, codeTypeInfo, QORE_PARAM_NO_ARG, "code");
+    NatsNs.addBuiltinVariant("dbg_micro_endpoint_subscribed_hook", f_dbg_micro_endpoint_subscribed_hook,
+        QCF_NO_FLAGS, QDOM_THREAD_CONTROL, autoTypeInfo, 1, stringOrNothingTypeInfo, QORE_PARAM_NO_ARG, "subject");
+    NatsNs.addBuiltinVariant("dbg_gc_free_after_collector_exit", f_dbg_gc_free_after_collector_exit,
+        QCF_NO_FLAGS, QDOM_THREAD_CONTROL, autoTypeInfo, 0);
+    NatsNs.addBuiltinVariant("dbg_micro_close_after_create", f_dbg_micro_close_after_create, QCF_NO_FLAGS,
+        QDOM_THREAD_CONTROL, autoTypeInfo, 1, boolTypeInfo, QORE_PARAM_NO_ARG, "enable");
+    NatsNs.addBuiltinVariant("dbg_micro_close_wait_hook", f_dbg_micro_close_wait_hook, QCF_NO_FLAGS,
+        QDOM_THREAD_CONTROL, autoTypeInfo, 1, codeOrNothingTypeInfo, QORE_PARAM_NO_ARG, "code");
 #endif
 }
 

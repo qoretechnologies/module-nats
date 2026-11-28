@@ -130,6 +130,15 @@ private:
 //! The error text of a service that was released when its connection was closed
 constexpr const char* released_error = "the microservice was released when its connection was closed";
 
+#ifdef DEBUG
+//! Debug-only: see QoreNatsMicroService::setDebugCloseAfterCreate()
+std::atomic<bool> debug_close_after_create{false};
+
+//! Debug-only: the code that a close calls when it starts waiting; see NatsMicroServiceTracker::setDebugWaitHook()
+std::mutex debug_wait_hook_lock;
+ResolvedCallReferenceNode* debug_wait_hook = nullptr;
+#endif
+
 //! The number of service callbacks that the current thread runs; see QoreNatsMicroService::inServiceCallback()
 thread_local int service_callback_depth = 0;
 
@@ -289,6 +298,8 @@ QoreNatsMicroService::QoreNatsMicroService(natsConnection* conn,
                 svc_cfg.Name);
             return;
         }
+        // nothing can fail once the service exists
+        tracker->reserve();
 
         // the default endpoint is added once the service exists: cnats refuses an endpoint (for example one with an
         // invalid subject) after it subscribed the monitoring endpoints of the service, and then drains them, and
@@ -306,13 +317,25 @@ QoreNatsMicroService::QoreNatsMicroService(natsConnection* conn,
 
         // the service is created: its done handler takes the state, and the connection waits for it when it closes
         state_reg.keep();
+#ifdef DEBUG
+        if (debug_close_after_create.exchange(false)) {
+            // the connection is closed as cnats closes it, and the done handler runs, before the service is set up
+            natsConnection_Close(conn);
+            std::unique_lock<std::mutex> sl(state->m);
+            state->done_cond.wait(sl, [this] { return state->done; });
+        }
+#endif
+        bool done;
         {
-            // the done handler can run as soon as the service exists, if cnats closes the connection
+            // the done handler can run as soon as the service exists, if cnats stops it by closing the connection;
+            // when it ran before the tracker is set here, it did not tell the tracker, which then must not wait for
+            // it (qore#7877)
             std::lock_guard<std::mutex> sl(state->m);
             state->svc = svc;
             state->tracker = tracker;
+            done = state->done;
         }
-        tracker->add(state);
+        tracker->add(state, done);
     }
 
     if (ep_hash && addEndpointIntern(nullptr, ep_hash, pgm, xsink)) {
@@ -360,6 +383,9 @@ void QoreNatsMicroService::serviceDone(microService* m) {
     {
         std::lock_guard<std::mutex> lock(done_state->m);
         done_state->done = true;
+#ifdef DEBUG
+        done_state->done_cond.notify_all();
+#endif
         handlers.swap(done_state->handlers);
         release = done_state->release_on_done;
         done_state->release_on_done = nullptr;
@@ -829,11 +855,13 @@ int QoreNatsMicroService::addEndpointIntern(microGroup* group, const QoreHashNod
             svc = nullptr;
         }
         if (svc) {
+            state->handlers.reserve(state->handlers.size() + 1);
             microError* err = group
                 ? microGroup_AddEndpoint(group, &ep_cfg)
                 : microService_AddEndpoint(svc, &ep_cfg);
             if (!err) {
-                // the endpoint can handle requests until the done handler of the service releases its context; the
+                // the endpoint can handle requests until the done handler of the service releases its context (room
+                // for it was reserved before the endpoint was added, so this cannot fail); the
                 // service is not stopped, as cnats adds no endpoint to a stopped one, so its done handler has not run
                 assert(!state->done);
                 if (!state->done) {
@@ -887,7 +915,51 @@ std::vector<std::shared_ptr<MicroServiceState>> NatsMicroServiceTracker::close()
     return rv;
 }
 
+#ifdef DEBUG
+void NatsMicroServiceTracker::setDebugWaitHook(ResolvedCallReferenceNode* code, ExceptionSink* xsink) {
+    ResolvedCallReferenceNode* old;
+    {
+        std::lock_guard<std::mutex> lock(debug_wait_hook_lock);
+        old = debug_wait_hook;
+        debug_wait_hook = code;
+    }
+    if (old) {
+        old->deref(xsink);
+    }
+}
+
+void QoreNatsMicroService::setDebugCloseAfterCreate(bool enable) {
+    debug_close_after_create.store(enable);
+}
+#endif
+
 void NatsMicroServiceTracker::waitDone() {
+#ifdef DEBUG
+    ResolvedCallReferenceNode* hook = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(debug_wait_hook_lock);
+        if (debug_wait_hook) {
+            hook = debug_wait_hook->refRefSelf();
+        }
+    }
+    if (hook) {
+        bool waiting;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            waiting = pending > 0;
+        }
+        // the hook is told whether the close is about to wait for done handlers
+        ExceptionSink xsink;
+        {
+            ReferenceHolder<QoreListNode> args(new QoreListNode(autoTypeInfo), &xsink);
+            args->push(waiting, &xsink);
+            hook->execValue(*args, &xsink).discard(&xsink);
+        }
+        hook->deref(&xsink);
+        // a debug hook's exception cannot be reported to the closing code
+        xsink.clear();
+    }
+#endif
     std::unique_lock<std::mutex> lock(m);
     cond.wait(lock, [this] { return !pending; });
 }

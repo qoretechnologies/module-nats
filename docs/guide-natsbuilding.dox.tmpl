@@ -16,4 +16,26 @@ sudo make install
     @verbatim
 cmake -DCMAKE_INSTALL_PREFIX=/usr/local ..
     @endverbatim
+
+    @section natsbuildingclient The NATS C Client Library
+
+    The module uses an installed NATS C client library (nats.c) if CMake finds one; otherwise, or when configured
+    with \c -DNATS_USE_BUNDLED=ON, it downloads the pinned nats.c release (3.12.0) and links a static copy of it,
+    built with the module's fixes to the client (\c cmake/NatsSourcePatches.cmake):
+    - a microservice endpoint whose subscription the client closes (for example because the connection was closed
+      when the server went away) at the moment it was subscribed never completed, so its service was never
+      released, and closing its connection (@ref Qore::Nats::NatsConnection::close() "NatsConnection::close()") did
+      not return
+    - objects that the client's threads released while the library was closed at exit were not freed (a small
+      leak at exit)
+
+    @verbatim
+cmake -DNATS_USE_BUNDLED=ON ..
+    @endverbatim
+
+    An installed nats.c that was not built with these fixes keeps both races; to patch a nats.c 3.12.0 checkout
+    before building and installing it:
+    @verbatim
+cmake -DNATS_SOURCE_DIR=<nats.c checkout> -P cmake/PatchNatsSources.cmake
+    @endverbatim
 */

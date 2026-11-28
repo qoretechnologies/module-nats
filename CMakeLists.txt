@@ -25,11 +25,16 @@ endif()
 list(APPEND QORE_DOXYGEN_MODULES DataProvider)
 find_package(Qore 3.0 REQUIRED)
 
-# Find nats.c library — if not installed, fetch and build from source
-find_path(NATS_INCLUDE_DIR nats/nats.h)
-find_library(NATS_LIBRARY NAMES nats)
-if(NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
-    message(STATUS "nats.c not found locally — fetching v3.12.0 from GitHub")
+# Find nats.c library — if not installed, or if NATS_USE_BUNDLED is set, fetch and build the pinned release with the
+# module's fixes (see cmake/NatsSourcePatches.cmake); an installed library that was not built with them keeps the
+# races that they fix
+option(NATS_USE_BUNDLED "build the pinned nats.c release with the module's fixes, also if nats.c is installed" OFF)
+if(NOT NATS_USE_BUNDLED)
+    find_path(NATS_INCLUDE_DIR nats/nats.h)
+    find_library(NATS_LIBRARY NAMES nats)
+endif()
+if(NATS_USE_BUNDLED OR NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
+    message(STATUS "using the bundled nats.c: fetching v3.12.0 from GitHub")
     include(FetchContent)
     set(NATS_BUILD_STREAMING OFF CACHE BOOL "" FORCE)
     set(NATS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)

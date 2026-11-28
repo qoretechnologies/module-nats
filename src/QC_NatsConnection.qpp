@@ -282,7 +282,8 @@ nothing NatsConnection::drain() {
       of its service: the call then returns without waiting, and the services are released when the handlers in
       progress have returned
     - a request handler that waits for the thread that closes the connection to do something after the close blocks
-      both: the close waits for the handler to return
+      both: the close waits for the handler to return; so does a close by a thread that holds a lock that a running
+      request handler waits for (for example a \c Mutex, or the lock of a \c synchronized method or function)
     - destroying the connection object closes the connection in the same way
     - a @ref NatsMicroService of a closed connection can no longer be used: its methods raise \c NATS-MICRO-ERROR,
       except @ref NatsMicroService::isStopped(), which returns \c True

@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = None
-FILES = ('msg.c', 'url.c', 'util.c', 'glib/glib_last_error.c')
+FILES = ('msg.c', 'url.c', 'util.c', 'glib/glib_last_error.c', 'micro_endpoint.c', 'glib/glib_gc.c')
 
 
 class NatsSourcesTest(unittest.TestCase):
