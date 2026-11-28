@@ -268,8 +268,24 @@ nothing NatsConnection::drain() {
 }
 
 //! Closes the connection immediately
-/** In a child process created with \c fork() after the connection was created, the connection belongs to the
+/** Closing the connection releases the microservices created on it (see @ref natsmicrorelease): their endpoints
+    receive no more requests, and the requests that are queued for them are dropped.  The call returns when the
+    request handlers in progress have returned and the handlers of the services are released, whether or not the
+    endpoints of a service had finished draining (a service is stopped by draining its endpoints, as when its
+    object is destroyed); this includes the services whose objects were destroyed before.
+
+    In a child process created with \c fork() after the connection was created, the connection belongs to the
     parent: it is abandoned in the child without being closed (see @ref natsfork)
+
+    @note
+    - a request handler of a microservice, or code that the release of its handler runs, can close the connection
+      of its service: the call then returns without waiting, and the services are released when the handlers in
+      progress have returned
+    - a request handler that waits for the thread that closes the connection to do something after the close blocks
+      both: the close waits for the handler to return
+    - destroying the connection object closes the connection in the same way
+    - a @ref NatsMicroService of a closed connection can no longer be used: its methods raise \c NATS-MICRO-ERROR,
+      except @ref NatsMicroService::isStopped(), which returns \c True
 
     @since %nats 1.0
 */
@@ -487,7 +503,9 @@ hash<NatsConnectionInfo> NatsConnection::getConnectionInfo() [flags=RET_VALUE_ON
 
     @return a new @ref NatsMicroService object
 
-    @throw NATS-MICRO-ERROR if the microservice cannot be created
+    @throw NATS-MICRO-ERROR if the microservice cannot be created, also when the connection is closed
+
+    @note The service is released when the connection is closed or destroyed (see @ref NatsConnection::close())
 
     @par Example:
     @code{.py}

@@ -126,6 +126,27 @@ private:
     uintptr_t id;
     bool kept = false;
 };
+
+//! The error text of a service that was released when its connection was closed
+constexpr const char* released_error = "the microservice was released when its connection was closed";
+
+//! The number of service callbacks that the current thread runs; see QoreNatsMicroService::inServiceCallback()
+thread_local int service_callback_depth = 0;
+
+//! Marks the current thread as running a service callback while it exists
+class ServiceCallbackScope {
+public:
+    ServiceCallbackScope() {
+        ++service_callback_depth;
+    }
+
+    ~ServiceCallbackScope() {
+        --service_callback_depth;
+    }
+
+    ServiceCallbackScope(const ServiceCallbackScope&) = delete;
+    ServiceCallbackScope& operator=(const ServiceCallbackScope&) = delete;
+};
 }
 
 microError* QoreNatsMicroService::requestHandler(microRequest* req) {
@@ -135,6 +156,8 @@ microError* QoreNatsMicroService::requestHandler(microRequest* req) {
         return micro_Errorf("no handler configured");
     }
 
+    // the handler cannot wait for the done handler of its own service, which runs when it returns
+    ServiceCallbackScope scope;
     QoreForeignThreadHelper fth;
     // the request is handled, and anything the handler leaves behind is released, under the sandbox of the code
     // that added the endpoint
@@ -207,7 +230,8 @@ microError* QoreNatsMicroService::requestHandler(microRequest* req) {
 }
 
 QoreNatsMicroService::QoreNatsMicroService(natsConnection* conn,
-        const QoreHashNode* config, QoreProgram* pgm, ExceptionSink* xsink) {
+        const std::shared_ptr<NatsMicroServiceTracker>& tracker, const QoreHashNode* config, QoreProgram* pgm,
+        ExceptionSink* xsink) {
     // Extract config fields
     QoreValue v_name = config->getKeyValue("name");
     QoreValue v_version = config->getKeyValue("version");
@@ -218,6 +242,24 @@ QoreNatsMicroService::QoreNatsMicroService(natsConnection* conn,
         xsink->raiseException("NATS-MICRO-ERROR",
             "microservice config requires 'name' and 'version' fields");
         return;
+    }
+
+    // the default endpoint is checked before the service is created
+    const QoreHashNode* ep_hash = nullptr;
+    if (v_endpoint.getType() == NT_HASH) {
+        ep_hash = v_endpoint.get<const QoreHashNode>();
+        QoreValue ep_name = ep_hash->getKeyValue("name");
+        QoreValue ep_handler = ep_hash->getKeyValue("handler");
+        if (ep_name.getType() != NT_STRING) {
+            xsink->raiseException("NATS-MICRO-ERROR",
+                "endpoint config requires 'name' field");
+            return;
+        }
+        QoreStringValueHelper ep_name_str(ep_name);
+        if (checkEndpointConfig(ep_name_str->c_str(),
+                ep_handler.getType() != NT_NOTHING && ep_handler.getType() != NT_NULL, xsink)) {
+            return;
+        }
     }
 
     // Build the microServiceConfig
@@ -235,77 +277,50 @@ QoreNatsMicroService::QoreNatsMicroService(natsConnection* conn,
     // with it by the id that the service's state pointer holds
     state = std::make_shared<MicroServiceState>();
     MicroServiceStateRegistration state_reg(state);
-
-    // Handle default endpoint if provided
-    microEndpointConfig ep_cfg = {};
-    MicroEndpointCallbackContext* ep_ctx = nullptr;
-    std::string ep_name_storage;
-    std::string ep_subject_storage;
-
-    if (v_endpoint.getType() == NT_HASH) {
-        const QoreHashNode* ep_hash = v_endpoint.get<const QoreHashNode>();
-        QoreValue ep_name = ep_hash->getKeyValue("name");
-        QoreValue ep_subject = ep_hash->getKeyValue("subject");
-        QoreValue ep_handler = ep_hash->getKeyValue("handler");
-
-        if (ep_name.getType() != NT_STRING) {
-            xsink->raiseException("NATS-MICRO-ERROR",
-                "endpoint config requires 'name' field");
-            return;
-        }
-
-        QoreStringValueHelper ep_name_str(ep_name);
-        if (checkEndpointConfig(ep_name_str->c_str(),
-                ep_handler.getType() != NT_NOTHING && ep_handler.getType() != NT_NULL, xsink)) {
-            return;
-        }
-        ep_name_storage = ep_name_str->c_str();
-        ep_cfg.Name = ep_name_storage.c_str();
-        if (ep_subject.getType() == NT_STRING) {
-            QoreStringValueHelper ep_subject_str(ep_subject);
-            ep_subject_storage = ep_subject_str->c_str();
-            ep_cfg.Subject = ep_subject_storage.c_str();
-        }
-
-        if (ep_handler.getType() != NT_NOTHING && ep_handler.getType() != NT_NULL) {
-            const ResolvedCallReferenceNode* handler =
-                ep_handler.get<const ResolvedCallReferenceNode>();
-            ep_ctx = new MicroEndpointCallbackContext();
-            ep_ctx->handler = handler->refRefSelf();
-            ep_ctx->pgm = pgm;
-            ep_ctx->pgm->ref();
-
-            ep_cfg.Handler = requestHandler;
-            ep_cfg.State = ep_ctx;
-        }
-
-        svc_cfg.Endpoint = &ep_cfg;
-    }
-
     svc_cfg.State = state_reg.token();
     svc_cfg.DoneHandler = serviceDone;
 
-    microError* err = micro_AddService(&svc, conn, &svc_cfg);
-    if (err) {
-        // the default endpoint was not added, so its context is not used; the done handler can still be called for
-        // the monitoring endpoints added before the failure, and then finds no state, as the registration of the
-        // state is removed when this constructor returns
-        if (ep_ctx) {
-            ep_ctx->cleanup(xsink);
-            delete ep_ctx;
+    {
+        // a service is created on the connection either before it is closed, and then released by the close, or not
+        // at all
+        std::unique_lock<std::mutex> tl = tracker->lock();
+        if (tracker->isClosed()) {
+            xsink->raiseException("NATS-MICRO-ERROR", "failed to create microservice '%s': the connection is closed",
+                svc_cfg.Name);
+            return;
         }
-        svc = nullptr;
-        nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
-            "failed to create microservice '%s'", svc_cfg.Name);
-        return;
+
+        // the default endpoint is added once the service exists: cnats refuses an endpoint (for example one with an
+        // invalid subject) after it subscribed the monitoring endpoints of the service, and then drains them, and
+        // the module has to know when they are complete (qore#7877)
+        microService* svc = nullptr;
+        microError* err = micro_AddService(&svc, conn, &svc_cfg);
+        if (err) {
+            // no endpoint of the service is subscribed unless cnats ran out of resources, or the connection was closed
+            // by the server, while it subscribed the monitoring endpoints; a done handler called for them finds no
+            // state, as the registration of the state is removed when this constructor returns
+            nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
+                "failed to create microservice '%s'", svc_cfg.Name);
+            return;
+        }
+
+        // the service is created: its done handler takes the state, and the connection waits for it when it closes
+        state_reg.keep();
+        {
+            // the done handler can run as soon as the service exists, if cnats closes the connection
+            std::lock_guard<std::mutex> sl(state->m);
+            state->svc = svc;
+            state->tracker = tracker;
+        }
+        tracker->add(state);
     }
 
-    // the service is created: its done handler takes the state
-    state_reg.keep();
-
-    // Store handler context for cleanup
-    if (ep_ctx) {
-        registerHandler(ep_ctx);
+    if (ep_hash && addEndpointIntern(nullptr, ep_hash, pgm, xsink)) {
+        // the service is refused: its monitoring endpoints drain, and the done handler of the service runs when they
+        // are complete
+        tracker->remove(state.get());
+        releaseService(*state, false);
+        return;
     }
 }
 
@@ -340,19 +355,36 @@ void QoreNatsMicroService::serviceDone(microService* m) {
         return;
     }
     std::vector<MicroEndpointCallbackContext*> handlers;
+    microService* release = nullptr;
+    std::shared_ptr<NatsMicroServiceTracker> tracker;
     {
         std::lock_guard<std::mutex> lock(done_state->m);
         done_state->done = true;
         handlers.swap(done_state->handlers);
+        release = done_state->release_on_done;
+        done_state->release_on_done = nullptr;
+        tracker = done_state->tracker;
+    }
+    if (release) {
+        assert(release == m);
+        // the service is stopped and has no endpoints: this only releases the module's reference, and cnats frees
+        // the service when it releases its own after this handler returns
+        microError_Ignore(microService_Destroy(release));
     }
     releaseHandlers(handlers);
+    // the handlers are released: a close of the connection that waits for the service can return
+    if (tracker) {
+        tracker->serviceDone();
+    }
 }
 
 void QoreNatsMicroService::releaseHandlers(std::vector<MicroEndpointCallbackContext*>& handlers) {
     if (handlers.empty()) {
         return;
     }
-    // the done handler runs on a cnats thread or a Qore thread
+    // the done handler runs on a cnats thread or a Qore thread; code that a handler's release runs cannot wait for
+    // the done handlers of services (see inServiceCallback())
+    ServiceCallbackScope scope;
     QoreForeignThreadHelper fth;
     ExceptionSink xsink;
     for (MicroEndpointCallbackContext* ctx : handlers) {
@@ -376,23 +408,90 @@ void QoreNatsMicroService::releaseHandlers(std::vector<MicroEndpointCallbackCont
     handlers.clear();
 }
 
+bool QoreNatsMicroService::inServiceCallback() {
+    return service_callback_depth > 0;
+}
+
+void QoreNatsMicroService::releaseService(MicroServiceState& st, bool conn_closed) {
+    microService* release;
+    {
+        std::lock_guard<std::mutex> lock(st.m);
+        release = st.svc;
+        if (!release) {
+            return;
+        }
+        st.svc = nullptr;
+        if (conn_closed) {
+            st.conn_closed = true;
+        }
+        if (!st.done) {
+            if (!conn_closed) {
+                // the service stops by draining its endpoints, whose requests are still handled; when the last
+                // endpoint is complete, the done handler releases the handler contexts, and cnats frees the service
+                microError* err = microService_Destroy(release);
+                if (!err) {
+                    return;
+                }
+                // cnats marks the service stopped, then drains its endpoints; when a drain cannot be started, which
+                // is the case when the connection is closed or draining, it reports the error without releasing the
+                // reference (cnats 3.12, micro.c: _stop_service()), and the endpoints that are not drained complete
+                // when the connection closes
+                microError_Destroy(err);
+            }
+            // the connection is closed, so the endpoints are complete when their delivery threads have handled the
+            // close; the done handler, which runs then, releases the reference, which cnats can only do when the
+            // service has no endpoints: releasing it before would drain them again on a closed connection
+            st.release_on_done = release;
+            return;
+        }
+    }
+    // the endpoints are complete: the service is stopped and has no endpoints, so this releases the reference, and
+    // cnats frees the service if it has released its own
+    microError_Ignore(microService_Destroy(release));
+}
+
+microService* QoreNatsMicroService::lockService(std::unique_lock<std::mutex>& lock, ExceptionSink* xsink) const {
+    lock = std::unique_lock<std::mutex>(state->m);
+    if (!state->svc) {
+        if (state->conn_closed) {
+            xsink->raiseException("NATS-MICRO-ERROR", "%s", released_error);
+        } else {
+            xsink->raiseException("NATS-MICRO-ERROR", "microservice has been destroyed");
+        }
+        lock.unlock();
+        return nullptr;
+    }
+    return state->svc;
+}
+
 QoreNatsMicroService::~QoreNatsMicroService() {
     if (creator.isForkedChild()) {
         // the service and its endpoints belong to the parent: stopping it would wait for the completion of its
         // endpoints, which the C client's threads in the parent report (see NatsCreatorProcess)
         return;
     }
-    if (svc) {
-        // the service stops by draining its endpoints, whose requests are still handled; when the last endpoint
-        // is complete, the done handler releases the handler contexts, and cnats frees the service
-        microError_Ignore(microService_Destroy(svc));
-        svc = nullptr;
+    if (!state) {
+        return;
     }
+    {
+        std::shared_ptr<NatsMicroServiceTracker> tracker;
+        {
+            std::lock_guard<std::mutex> lock(state->m);
+            tracker = state->tracker;
+        }
+        if (tracker) {
+            tracker->remove(state.get());
+        }
+    }
+    // the service stops by draining its endpoints, whose requests are still handled; the connection waits for their
+    // completion when it is closed
+    releaseService(*state, false);
 }
 
 int QoreNatsMicroService::stop(ExceptionSink* xsink) {
+    std::unique_lock<std::mutex> lock;
+    microService* svc = lockService(lock, xsink);
     if (!svc) {
-        xsink->raiseException("NATS-MICRO-ERROR", "microservice has been destroyed");
         return -1;
     }
     microError* err = microService_Stop(svc);
@@ -405,15 +504,17 @@ int QoreNatsMicroService::stop(ExceptionSink* xsink) {
 }
 
 bool QoreNatsMicroService::isStopped() const {
-    if (!svc) {
+    std::lock_guard<std::mutex> lock(state->m);
+    if (!state->svc) {
         return true;
     }
-    return microService_IsStopped(svc);
+    return microService_IsStopped(state->svc);
 }
 
 QoreHashNode* QoreNatsMicroService::getInfo(ExceptionSink* xsink) {
+    std::unique_lock<std::mutex> lock;
+    microService* svc = lockService(lock, xsink);
     if (!svc) {
-        xsink->raiseException("NATS-MICRO-ERROR", "microservice has been destroyed");
         return nullptr;
     }
 
@@ -505,8 +606,9 @@ QoreHashNode* QoreNatsMicroService::getInfo(ExceptionSink* xsink) {
 }
 
 QoreHashNode* QoreNatsMicroService::getStats(ExceptionSink* xsink) {
+    std::unique_lock<std::mutex> lock;
+    microService* svc = lockService(lock, xsink);
     if (!svc) {
-        xsink->raiseException("NATS-MICRO-ERROR", "microservice has been destroyed");
         return nullptr;
     }
 
@@ -637,19 +739,32 @@ QoreHashNode* QoreNatsMicroService::getStats(ExceptionSink* xsink) {
 
 QoreNatsMicroGroup* QoreNatsMicroService::addGroup(const char* prefix,
         ExceptionSink* xsink) {
+    return addSubGroup(nullptr, prefix, xsink);
+}
+
+QoreNatsMicroGroup* QoreNatsMicroService::addSubGroup(microGroup* group, const char* prefix, ExceptionSink* xsink) {
+    std::unique_lock<std::mutex> lock;
+    microService* svc = lockService(lock, xsink);
     if (!svc) {
-        xsink->raiseException("NATS-MICRO-ERROR", "microservice has been destroyed");
         return nullptr;
     }
 
     microGroupConfig grp_cfg = {};
     grp_cfg.Prefix = prefix;
 
+    // a group belongs to the service, which frees it: it is used only while the service is available
     microGroup* grp = nullptr;
-    microError* err = microService_AddGroup(&grp, svc, &grp_cfg);
+    microError* err = group
+        ? microGroup_AddGroup(&grp, group, &grp_cfg)
+        : microService_AddGroup(&grp, svc, &grp_cfg);
     if (err) {
-        nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
-            "failed to add group '%s'", prefix);
+        if (group) {
+            nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
+                "failed to add sub-group '%s'", prefix);
+        } else {
+            nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
+                "failed to add group '%s'", prefix);
+        }
         return nullptr;
     }
 
@@ -658,11 +773,16 @@ QoreNatsMicroGroup* QoreNatsMicroService::addGroup(const char* prefix,
 
 int QoreNatsMicroService::addEndpoint(const QoreHashNode* config,
         QoreProgram* pgm, ExceptionSink* xsink) {
-    if (!svc) {
-        xsink->raiseException("NATS-MICRO-ERROR", "microservice has been destroyed");
-        return -1;
-    }
+    return addEndpointIntern(nullptr, config, pgm, xsink);
+}
 
+int QoreNatsMicroService::addGroupEndpoint(microGroup* group, const QoreHashNode* config, QoreProgram* pgm,
+        ExceptionSink* xsink) {
+    return addEndpointIntern(group, config, pgm, xsink);
+}
+
+int QoreNatsMicroService::addEndpointIntern(microGroup* group, const QoreHashNode* config, QoreProgram* pgm,
+        ExceptionSink* xsink) {
     QoreValue ep_name = config->getKeyValue("name");
     QoreValue ep_subject = config->getKeyValue("subject");
     QoreValue ep_handler = config->getKeyValue("handler");
@@ -685,45 +805,89 @@ int QoreNatsMicroService::addEndpoint(const QoreHashNode* config,
         ep_cfg.Subject = ep_subject_str->c_str();
     }
 
-    MicroEndpointCallbackContext* ctx = nullptr;
-    if (ep_handler.getType() != NT_NOTHING && ep_handler.getType() != NT_NULL) {
-        const ResolvedCallReferenceNode* handler =
-            ep_handler.get<const ResolvedCallReferenceNode>();
-        ctx = new MicroEndpointCallbackContext();
-        ctx->handler = handler->refRefSelf();
-        ctx->pgm = pgm;
-        ctx->pgm->ref();
+    // checkEndpointConfig() ensures that the endpoint has a handler
+    const ResolvedCallReferenceNode* handler = ep_handler.get<const ResolvedCallReferenceNode>();
+    std::unique_ptr<MicroEndpointCallbackContext> ctx(new MicroEndpointCallbackContext());
+    ctx->handler = handler->refRefSelf();
+    ctx->pgm = pgm;
+    ctx->pgm->ref();
+    ep_cfg.Handler = requestHandler;
+    ep_cfg.State = ctx.get();
 
-        ep_cfg.Handler = requestHandler;
-        ep_cfg.State = ctx;
-    }
-
-    microError* err = microService_AddEndpoint(svc, &ep_cfg);
-    if (err) {
-        if (ctx) {
-            ctx->cleanup(xsink);
-            delete ctx;
+    {
+        // an endpoint is added either before the connection is closed, so that the close completes it, or not at all:
+        // cnats does not complete an endpoint whose subscription the close closes before cnats set its completion
+        // handler (cnats 3.12, micro_endpoint.c: micro_start_endpoint()), and the done handler of its service would
+        // then never run; the tracker is set when the service is created and never changes
+        assert(state->tracker);
+        std::unique_lock<std::mutex> tl = state->tracker->lock();
+        std::unique_lock<std::mutex> lock;
+        microService* svc = lockService(lock, xsink);
+        if (svc && state->tracker->isClosed()) {
+            // the connection is being closed, which releases the service
+            xsink->raiseException("NATS-MICRO-ERROR", "%s", released_error);
+            svc = nullptr;
         }
-        nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
-            "failed to add endpoint '%s'", ep_cfg.Name);
-        return -1;
+        if (svc) {
+            microError* err = group
+                ? microGroup_AddEndpoint(group, &ep_cfg)
+                : microService_AddEndpoint(svc, &ep_cfg);
+            if (!err) {
+                // the endpoint can handle requests until the done handler of the service releases its context; the
+                // service is not stopped, as cnats adds no endpoint to a stopped one, so its done handler has not run
+                assert(!state->done);
+                if (!state->done) {
+                    state->handlers.push_back(ctx.release());
+                    return 0;
+                }
+                // the release runs Qore code, which can use the service or close its connection
+                lock.unlock();
+                tl.unlock();
+                std::vector<MicroEndpointCallbackContext*> handlers = {ctx.release()};
+                releaseHandlers(handlers);
+                return 0;
+            }
+            if (group) {
+                nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
+                    "failed to add endpoint '%s' to group", ep_cfg.Name);
+            } else {
+                nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
+                    "failed to add endpoint '%s'", ep_cfg.Name);
+            }
+        }
     }
-
-    if (ctx) {
-        registerHandler(ctx);
-    }
-    return 0;
+    // the endpoint was not added, so its context is not used
+    ctx->cleanup(xsink);
+    return -1;
 }
 
-void QoreNatsMicroService::registerHandler(MicroEndpointCallbackContext* ctx) {
-    {
-        std::lock_guard<std::mutex> lock(state->m);
-        if (!state->done) {
-            state->handlers.push_back(ctx);
+void NatsMicroServiceTracker::remove(const MicroServiceState* state) {
+    std::lock_guard<std::mutex> lock(m);
+    for (auto i = live.begin(), e = live.end(); i != e; ++i) {
+        if (i->get() == state) {
+            live.erase(i);
             return;
         }
     }
-    // the endpoints are complete: the context is no longer used
-    std::vector<MicroEndpointCallbackContext*> handlers = {ctx};
-    releaseHandlers(handlers);
+}
+
+void NatsMicroServiceTracker::serviceDone() {
+    std::lock_guard<std::mutex> lock(m);
+    assert(pending > 0);
+    if (!--pending) {
+        cond.notify_all();
+    }
+}
+
+std::vector<std::shared_ptr<MicroServiceState>> NatsMicroServiceTracker::close() {
+    std::vector<std::shared_ptr<MicroServiceState>> rv;
+    std::lock_guard<std::mutex> lock(m);
+    closed = true;
+    rv.swap(live);
+    return rv;
+}
+
+void NatsMicroServiceTracker::waitDone() {
+    std::unique_lock<std::mutex> lock(m);
+    cond.wait(lock, [this] { return !pending; });
 }

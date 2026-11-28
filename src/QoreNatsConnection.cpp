@@ -140,6 +140,8 @@ QoreNatsConnection::~QoreNatsConnection() {
         // hold references to the context (see NatsCreatorProcess)
         return;
     }
+    // the microservices of the connection are released before the connection is destroyed
+    closeIntern();
     if (reply_sub) {
         // the reply callback releases its reference to the replies when the subscription is complete
         natsSubscription_Unsubscribe(reply_sub);
@@ -1076,8 +1078,26 @@ void QoreNatsConnection::close() {
         conn = nullptr;
         return;
     }
-    if (conn) {
-        natsConnection_Close(conn);
+    closeIntern();
+}
+
+void QoreNatsConnection::closeIntern() {
+    if (!conn) {
+        return;
+    }
+    // no microservice can be created on the connection from now on; those that have an object are released here
+    std::vector<std::shared_ptr<MicroServiceState>> live = services->close();
+    // closing the connection closes the subscriptions of all of its microservices, also those that drain because
+    // their objects were destroyed or because cnats refused them: their delivery threads complete them once the
+    // request handlers in progress return, and the done handler of each service runs then (qore#7877)
+    natsConnection_Close(conn);
+    for (const std::shared_ptr<MicroServiceState>& state : live) {
+        QoreNatsMicroService::releaseService(*state, true);
+    }
+    // a request handler of a microservice, or the release of its handlers, cannot wait for the done handlers, one
+    // of which waits for it to return; the services are then released when the done handlers run
+    if (!QoreNatsMicroService::inServiceCallback()) {
+        services->waitDone();
     }
 }
 
@@ -1579,5 +1599,11 @@ QoreNatsMicroService* QoreNatsConnection::createMicroService(const QoreHashNode*
         xsink->raiseException("NATS-MICRO-ERROR", "not connected");
         return nullptr;
     }
-    return new QoreNatsMicroService(conn, config, pgm, xsink);
+    QoreNatsMicroService* svc = new QoreNatsMicroService(conn, services, config, pgm, xsink);
+    if (*xsink) {
+        // a service that failed to be created is not used
+        svc->deref();
+        return nullptr;
+    }
+    return svc;
 }

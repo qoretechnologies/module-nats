@@ -29,6 +29,7 @@
 
 #include "nats-module.h"
 #include "NatsHelper.h"
+#include "QoreNatsMicroService.h"
 
 #include <atomic>
 #include <map>
@@ -115,6 +116,10 @@ public:
     DLLLOCAL int drain(ExceptionSink* xsink);
 
     //! Close the connection
+    /** Releases the microservices created on the connection; waits until their request handlers in progress have
+        returned and their handlers are released, unless called by a request handler of a microservice or by the
+        release of its handlers (see NatsMicroServiceTracker)
+    */
     DLLLOCAL void close();
 
     //! Flush pending data
@@ -187,6 +192,8 @@ private:
     natsConnection* conn = nullptr;
     natsOptions* opts = nullptr;
     NatsCallbackContext* cb_ctx = nullptr;
+    //! the microservices created on the connection, which closing or destroying it releases
+    std::shared_ptr<NatsMicroServiceTracker> services = std::make_shared<NatsMicroServiceTracker>();
     //! makes the connections under the network sandbox of the creating code, if a sandbox governs it
     /** destroyed after the C client connection, whose reconnect thread uses it
     */
@@ -233,6 +240,9 @@ private:
 
     //! Releases the reply callback's reference to the replies when the reply subscription is complete
     static void replyComplete(void* closure);
+
+    //! Closes the connection and releases its microservices; see close()
+    DLLLOCAL void closeIntern();
 
     //! Configure options from a hash
     DLLLOCAL int configureOptions(const QoreHashNode* options, ExceptionSink* xsink);

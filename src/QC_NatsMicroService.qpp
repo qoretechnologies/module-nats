@@ -54,6 +54,16 @@ svc.stop();
     @note NatsMicroService objects are created by @ref NatsConnection::createMicroService()
     -- not directly instantiated.
 
+    @par Release of a microservice
+    @anchor natsmicrorelease
+    A microservice is stopped by draining its endpoints, whose queued requests are still handled, when its object
+    is destroyed; cnats releases the service, and the module the endpoint handlers, when the last endpoint is
+    complete.  Closing or destroying the connection of the service releases it whether or not its endpoints finished
+    draining (see @ref NatsConnection::close()); from then on, the methods of the object raise
+    \c NATS-MICRO-ERROR (\c "the microservice was released when its connection was closed"), and
+    @ref NatsMicroService::isStopped() returns \c True.  The groups of the service (@ref NatsMicroGroup) can no
+    longer be used either.
+
     @since %nats 1.0
 */
 qclass NatsMicroService [arg=QoreNatsMicroService* msvc; ns=Qore::Nats; dom=NETWORK];
