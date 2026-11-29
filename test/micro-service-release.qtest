@@ -30,6 +30,7 @@
 %prepend-module-path "${SCRIPT_DIR}/../qlib"
 
 %requires QUnit
+%requires FsUtil
 %requires nats
 %requires ./NatsTestServer.qm
 
@@ -116,20 +117,49 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         }
     }
 
-    #! Closes the connection in another thread; returns True when the close returns within the time limit
-    /** The limit only keeps a close that hangs, which the test checks for, from hanging the test
+    #! The time limit of a wait for an event, which only keeps a regression from hanging the test
+    const EventTimeout = 30s;
+
+    #! Returns the next value of the queue, or throws TEST-TIMEOUT if none arrives within the time limit
+    /** @param close_wait the event is the return of a close of a connection: one that does not return ends the
+        process (see failHungClose())
     */
-    private static bool closeReturns(NatsConnection conn) {
+    private static auto getEvent(Queue q, string what, *bool close_wait) {
+        try {
+            return q.get(EventTimeout);
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "QUEUE-TIMEOUT") {
+                if (close_wait) {
+                    failHungClose(what);
+                }
+                throw "TEST-TIMEOUT", sprintf("%s: nothing within %y", what, EventTimeout);
+            }
+            rethrow;
+        }
+    }
+
+    #! Ends the process: a close of a connection that hangs cannot be ended, and would keep the process from ending
+    private static failHungClose(string what) {
+        stderr.printf("FAILURE: %s: NatsConnection::close() did not return within %y; the process is ended, as the "
+            "close cannot be ended\n", what, EventTimeout);
+        stderr.sync();
+        exit(1);
+    }
+
+    #! Closes the connection in another thread and checks that the close returns within the time limit
+    /** A close that does not return ends the process (see failHungClose())
+    */
+    private static closeReturns(NatsConnection conn, string what) {
         Queue closed();
         background sub () {
             conn.close();
             closed.push(True);
         }();
         try {
-            return closed.get(60s);
+            closed.get(EventTimeout);
         } catch (hash<ExceptionInfo> ex) {
             if (ex.err == "QUEUE-TIMEOUT") {
-                return False;
+                failHungClose(what);
             }
             rethrow;
         }
@@ -204,14 +234,14 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         NatsMicroService svc = createService(conn, "svc_in_flight", "rel.in-flight", released,
             sub (hash<auto> req) {
                 started.push(True);
-                go.get();
+                MicroServiceReleaseTest::getEvent(go, "the handler is released");
             });
         conn.flush();
 
         NatsConnection client(url);
         on_exit client.close();
         client.publish("rel.in-flight", binary("first"));
-        assertTrue(started.get(), "the request is being handled");
+        assertTrue(getEvent(started, "the request is handled"));
 
         # a debug build tells when the close waits for the done handlers
         Queue waiting();
@@ -235,13 +265,13 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         }();
         if (hooked) {
             # the close waits for the done handler of the service, which runs after the handler returns
-            assertTrue(waiting.get(), "the close waits for the done handler");
+            assertTrue(getEvent(waiting, "the close waits"), "the close waits for the done handler");
             assertEq(0, closed.size(), "the close is blocked while the handler runs");
         }
         # the handler is still running, so its context cannot have been released
         assertEq(0, released.size(), "the handler is not released while it runs");
         go.push(True);
-        assertTrue(closed.get(), "the close returns once the handler has returned");
+        assertTrue(getEvent(closed, "the close returns", True), "the close returns once the handler has returned");
         assertEq(1, released.size(), "the handler is released when the close returns");
         checkReleased(svc);
     }
@@ -300,14 +330,14 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         NatsMicroService svc = createService(conn, "svc_concurrent", "rel.concurrent", released,
             sub (hash<auto> req) {
                 started.push(True);
-                go.get();
+                MicroServiceReleaseTest::getEvent(go, "the handler is released");
             });
         conn.flush();
 
         NatsConnection client(url);
         on_exit client.close();
         client.publish("rel.concurrent", binary("first"));
-        assertTrue(started.get(), "the request is being handled");
+        assertTrue(getEvent(started, "the request is handled"));
 
         Queue closed();
         code closer = sub () {
@@ -318,8 +348,10 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         background closer();
         assertEq(0, released.size(), "the handler is not released while it runs");
         go.push(True);
-        assertEq(1, closed.get(), "the first close returns once the handler is released");
-        assertEq(1, closed.get(), "the second close returns once the handler is released");
+        assertEq(1, getEvent(closed, "the first close returns", True),
+            "the first close returns once the handler is released");
+        assertEq(1, getEvent(closed, "the second close returns", True),
+            "the second close returns once the handler is released");
         checkReleased(svc);
     }
 
@@ -339,9 +371,9 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         NatsConnection client(url);
         on_exit client.close();
         client.publish("rel.self-close", binary("first"));
-        assertTrue(closed.get(), "the close in the handler returns");
+        assertTrue(getEvent(closed, "the close in the handler returns", True), "the close in the handler returns");
         # the handler's context is released when the handler has returned
-        assertTrue(released.get(), "the handler is released after it returns");
+        assertTrue(getEvent(released, "the handler is released after it returns"));
         checkReleased(svc);
     }
 
@@ -389,8 +421,8 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         conn.flush();
         own.stop();
         # the client closed the connection: the subscriptions of the service are closed
-        assertTrue(closed.get(), "the client closed the connection");
-        assertTrue(closeReturns(conn), "the close returns");
+        assertTrue(getEvent(closed, "the client closes the connection"));
+        closeReturns(conn, "the close returns");
         assertEq(1, released.size(), "the handler is released when the close returns");
         checkReleased(svc);
         delete conn;
@@ -406,9 +438,9 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         NatsMicroService svc = createService(conn, "svc_client_deleted", "rel.client-deleted", released);
         conn.flush();
         own.stop();
-        assertTrue(closed.get(), "the client closed the connection");
+        assertTrue(getEvent(closed, "the client closes the connection"));
         delete svc;
-        assertTrue(closeReturns(conn), "the close returns");
+        closeReturns(conn, "the close returns");
         assertEq(1, released.size(), "the handler is released when the close returns");
     }
 
@@ -420,7 +452,7 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         }
         on_exit call_function("Qore::Nats::dbg_micro_close_after_create", False);
         NatsMicroService svc = createBareService(conn, "svc_closed_created");
-        assertTrue(closeReturns(conn), "the close does not wait for a done handler that has run");
+        closeReturns(conn, "the close does not wait for a done handler that has run");
         checkReleased(svc);
     }
 
@@ -469,8 +501,8 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         # the drain of the connection drains the service's endpoints
         delete svc;
         # the client closes the connection when the drain is complete
-        assertTrue(closed.get(), "the drain closed the connection");
-        assertTrue(closeReturns(conn), "the close returns");
+        assertTrue(getEvent(closed, "the drain closes the connection"));
+        closeReturns(conn, "the close returns");
         assertEq(1, released.size(), "the handler is released when the close returns");
     }
 
@@ -483,32 +515,44 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         if (!callDebug("dbg_micro_endpoint_subscribed_hook", "rel.subscribed")) {
             return;
         }
-        *bool lock_held;
         on_exit call_function("Qore::Nats::dbg_micro_endpoint_subscribed_hook");
         svc.addEndpoint(cast<hash<NatsMicroEndpointConfig>>({
             "name": "subscribed",
             "subject": "rel.subscribed",
             "handler": MicroServiceReleaseTest::makeHandler(released),
         }));
-        lock_held = call_function("Qore::Nats::dbg_micro_endpoint_subscribed_hook");
-        assertTrue(lock_held, "the connection lock is held from the subscription to the completion handler");
-        assertTrue(closeReturns(conn), "the close returns");
+        # the hook's closing thread is joined: it closed the connection, after the completion handler was set if
+        # the client has the fix; the unpatched client closed the subscription first, and the close then hung
+        call_function("Qore::Nats::dbg_micro_endpoint_subscribed_hook");
+        closeReturns(conn, "the close returns");
         assertEq(1, released.size(), "the handler is released when the close returns");
         checkReleased(svc);
     }
 
-    #! a C client thread frees a garbage collected object after the collector thread ended, when the library is
-    #! closed at exit; run under valgrind, which reports the object as lost unless the patched client frees it
+    #! a C client thread gives an object to the garbage collector after the collector thread ended, when the library
+    #! is closed at exit: a child process reports whether the client freed it, which only the patched client does
     lateGarbageTest() {
-        try {
-            assertTrue(call_function("Qore::Nats::dbg_gc_free_after_collector_exit"),
-                "the object is freed when the library closes");
-        } catch (hash<ExceptionInfo> ex) {
-            if (ex.err == "NO-FUNCTION" || ex.err == "NATS-DEBUG-ERROR") {
-                testSkip(sprintf("the test needs a debug build of the module with its patched NATS C client: %s",
-                    ex.desc));
-            }
-            rethrow;
+        TmpFile script(NOTHING, ".q");
+        script.file.write(sprintf("%%prepend-module-path \"%s\"\n", dirname(get_module_hash().nats.filename))
+            + "%modern\n%requires nats\n"
+            "try {\n"
+            "    printf(\"armed: %y\\n\", call_function(\"Qore::Nats::dbg_gc_free_after_collector_exit\"));\n"
+            "} catch (hash<ExceptionInfo> ex) {\n"
+            "    printf(\"skip: %s: %s\\n\", ex.err, ex.desc);\n"
+            "}\n");
+        script.file.close();
+        string output = backquote(sprintf("%s --enable-debug %s 2>&1", shellQuote(QORE_ARGV[0]),
+            shellQuote(script.path)));
+        *list<*string> skip = (output =~ x/skip: (NO-FUNCTION|NATS-DEBUG-ERROR): ([^\n]*)/);
+        if (skip) {
+            testSkip(sprintf("the test needs a debug build of the module with its patched NATS C client: %s",
+                skip[1]));
         }
+        assertRegex("armed: True", output, "the object is given to the collector when the library closes");
+        assertRegex("nats debug: the late garbage was freed", output, "the client freed the object");
+    }
+
+    private static string shellQuote(string arg) {
+        return "'" + replace(arg, "'", "'\\''") + "'";
     }
 }

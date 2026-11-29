@@ -37,6 +37,7 @@
 #ifdef DEBUG
 #include <pthread.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -176,20 +177,39 @@ void natsThread_Detach(natsThread* t);
 void natsThread_Destroy(natsThread* t);
 }
 
+// the C client's garbage collector (nats.c src/gc.h); not part of the client's public API
+extern "C" {
+typedef void (*nats_FreeObjectCb)(void* object);
+struct natsGCItem {
+    natsGCItem* next;
+    nats_FreeObjectCb freeCb;
+};
+bool natsGC_collect(natsGCItem* item);
+}
+
 namespace {
 //! Debug-only state of the late garbage collection; see f_dbg_gc_free_after_collector_exit()
 struct DebugLateFree {
     std::mutex m;
     std::condition_variable cond;
+    //! set when the test object is given to the collector after its thread ended
+    bool armed = false;
     //! set when the garbage collector thread ended
     bool collector_ended = false;
-    //! the message that is freed after the collector thread ended
-    natsMsg* msg = nullptr;
-    //! the C client thread that frees it
+    //! the C client thread that gives the object to the collector
     natsThread* thread = nullptr;
+    //! the garbage collected object, which reports that it was freed
+    natsGCItem item = {nullptr, nullptr};
+    //! set when the client freed the object
+    std::atomic<bool> freed{false};
 };
 
 DebugLateFree debug_late_free;
+
+// the free function of the test object; called by the client
+void debug_late_free_item(void*) {
+    debug_late_free.freed.store(true);
+}
 
 // runs on the garbage collector thread when it ends
 void debug_gc_thread_exit() {
@@ -199,29 +219,31 @@ void debug_gc_thread_exit() {
 }
 
 // a C client thread, which holds a reference to the library, so that the library waits for it when it is closed:
-// frees its message, which is garbage collected, after the collector thread ended, as a subscription thread of the
-// client can when the library is closed
+// gives the test object to the collector after the collector thread ended, as a subscription thread of the client
+// can when the library is closed
 void debug_late_free_thread(void*) {
-    natsMsg* msg;
     natsThread* t;
     {
         std::unique_lock<std::mutex> lock(debug_late_free.m);
         debug_late_free.cond.wait(lock, [] { return debug_late_free.collector_ended; });
-        msg = debug_late_free.msg;
-        debug_late_free.msg = nullptr;
         t = debug_late_free.thread;
         debug_late_free.thread = nullptr;
     }
-    natsMsg_Destroy(msg);
+    if (!natsGC_collect(&debug_late_free.item)) {
+        // not reached: the object has a free function
+        debug_late_free_item(&debug_late_free.item);
+    }
     natsThread_Detach(t);
     natsThread_Destroy(t);
 }
 }
 
-//! Debug-only: frees a garbage collected object after the C client's collector thread ended, when the library is closed
-/** The object is lost unless the patched client frees the objects collected after its collector thread ended
+//! Debug-only: gives a garbage collected object to the C client's collector after its thread ended, at exit
+/** The object is freed only by the patched client, which frees the objects collected after its collector thread
+    ended; when the module is deleted, it writes to stderr whether the object was freed:
+    \c "nats debug: the late garbage was freed" or \c "... was lost"
 
-    @return \c True: the object is freed when the library is closed
+    @return \c True: the object is given to the collector when the library is closed
 
     @throw NATS-DEBUG-ERROR the C client is not the module's patched copy, or the thread cannot be created
 */
@@ -232,8 +254,8 @@ static QoreValue f_dbg_gc_free_after_collector_exit(const QoreListNode* args, Ru
         return QoreValue();
     }
     std::lock_guard<std::mutex> lock(debug_late_free.m);
-    if (debug_late_free.msg) {
-        xsink->raiseException("NATS-DEBUG-ERROR", "a message is already freed after the collector thread ends");
+    if (debug_late_free.armed) {
+        xsink->raiseException("NATS-DEBUG-ERROR", "an object is already given to the collector after it ends");
         return QoreValue();
     }
     // the library is opened if no NATS object has been created yet
@@ -243,21 +265,14 @@ static QoreValue f_dbg_gc_free_after_collector_exit(const QoreListNode* args, Ru
         nats_error(xsink, "NATS-DEBUG-ERROR", s, "failed to open the NATS C client library");
         return QoreValue();
     }
-    natsMsg* msg = nullptr;
-    s = natsMsg_Create(&msg, "qore.debug", nullptr, "x", 1);
-    if (s != NATS_OK) {
-        nats_error(xsink, "NATS-DEBUG-ERROR", s, "failed to create a message");
-        return QoreValue();
-    }
-    debug_late_free.msg = msg;
+    debug_late_free.item.freeCb = debug_late_free_item;
     qore_nats_gc_thread_exit_hook = debug_gc_thread_exit;
     s = natsThread_Create(&debug_late_free.thread, debug_late_free_thread, nullptr);
     if (s != NATS_OK) {
-        debug_late_free.msg = nullptr;
-        natsMsg_Destroy(msg);
         nats_error(xsink, "NATS-DEBUG-ERROR", s, "failed to create a thread");
         return QoreValue();
     }
+    debug_late_free.armed = true;
     return true;
 }
 
@@ -336,6 +351,11 @@ static QoreValue f_dbg_micro_endpoint_subscribed_hook(const QoreListNode* args, 
     const QoreStringNode* subject = get_param_value(args, 0).get<const QoreStringNode>();
     if (subject) {
         std::lock_guard<std::mutex> lock(debug_endpoint_hook.m);
+        if (debug_endpoint_hook.closer.joinable()) {
+            xsink->raiseException("NATS-DEBUG-ERROR", "the closing thread of the previous use of the hook was not "
+                "joined: disarm the hook first");
+            return QoreValue();
+        }
         debug_endpoint_hook.subject = subject->c_str();
         debug_endpoint_hook.armed = true;
         debug_endpoint_hook.triggered = false;
@@ -477,4 +497,10 @@ static void nats_module_delete() {
     }
     // nats.c library cleanup; wait for async operations to finish
     nats_CloseAndWait(5000);
+#ifdef DEBUG
+    if (debug_late_free.armed) {
+        // see f_dbg_gc_free_after_collector_exit()
+        fprintf(stderr, "nats debug: the late garbage was %s\n", debug_late_free.freed.load() ? "freed" : "lost");
+    }
+#endif
 }

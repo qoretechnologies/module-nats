@@ -33,20 +33,22 @@ To install to a specific prefix:
 cmake -DCMAKE_INSTALL_PREFIX=/usr/local ..
 ```
 
-If libnats is unavailable, or when configured with `-DNATS_USE_BUNDLED=ON`,
-CMake builds the pinned nats.c 3.12.0 dependency with the module's fixes
-(`cmake/NatsSourcePatches.cmake`), compiled from private build-tree copies of
-the patched files: const-correctness fixes for compatibility with glibc's
-type-generic string functions, and fixes for two races of the client: a
-microservice endpoint whose subscription the client closed at the moment it
-was subscribed never completed (closing its connection then did not return),
-and objects that the client's threads released while the library was closed
-at exit were lost. An installed libnats that was not built with these fixes
-keeps both races; `cmake -DNATS_SOURCE_DIR=<checkout> -P
-cmake/PatchNatsSources.cmake` patches a nats.c 3.12.0 checkout before it is
-built and installed. The downloaded sources remain unchanged; hash checks
-require reviewing these fixes when the dependency version changes. Verify
-source preparation with:
+An installed libnats is used only if it was built with the module's fixes to
+nats.c (`cmake/NatsSourcePatches.cmake`), which CMake checks by the symbols
+that they define. Otherwise, or when configured with `-DNATS_USE_BUNDLED=ON`,
+CMake builds the pinned nats.c 3.12.0 dependency with the fixes, compiled from
+private build-tree copies of the patched files: const-correctness fixes for
+compatibility with glibc's type-generic string functions, and fixes for two
+races of the client: a microservice endpoint whose subscription the client
+closed at the moment it was subscribed never completed, so that closing its
+connection never returned, and objects that the client's threads released
+while the library was closed at exit were lost.
+`cmake -DNATS_SOURCE_DIR=<checkout> -P cmake/PatchNatsSources.cmake` patches a
+nats.c 3.12.0 checkout before it is built and installed. An installed libnats
+without the fixes is used only with `-DNATS_USE_UNPATCHED_SYSTEM_LIBRARY=ON`,
+with a warning: it keeps both races (a rare `close()` hang, a rare leak at
+exit). The downloaded sources remain unchanged; hash checks require reviewing
+these fixes when the dependency version changes. Verify source preparation with:
 
 ```bash
 python3 test/test_nats_sources.py --source-dir build/_deps/nats_c-src -v

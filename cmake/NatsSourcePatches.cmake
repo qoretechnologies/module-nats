@@ -111,8 +111,10 @@ void (*qore_nats_micro_endpoint_subscribed_hook)(natsConnection *nc, const char 
         s = natsSubscription_SetOnCompleteCB(sub, micro_release_endpoint_when_unsubscribed, ep);
         if (s != NATS_OK)
         {
-            // qore: not reached while the connection lock is held; the endpoint is not started, and the caller frees
-            // it with its subscription
+            // qore: not reached while the connection lock is held, as only a close of the subscription makes setting
+            // the handler fail; the endpoint is not started, and the caller frees it with its subscription, whose
+            // dispatcher thread could then still run _handle_request() with the endpoint as its closure (the
+            // unpatched client never completed such an endpoint instead)
             micro_lock_endpoint(ep);
             ep->refs--;
             micro_unlock_endpoint(ep);
@@ -143,13 +145,18 @@ void (*qore_nats_gc_thread_exit_hook)(void) = NULL;
 
     natsThread_Destroy(gc->thread);]=] [=[    natsGCList *gc = &(lib->gc);
     natsGCItem *item;
+    natsGCItem *list;
 
     // qore: the objects collected after the collector thread ended (nats_closeLib() joins it before it waits for the
-    // threads that hold references to the library, which can still release objects) are freed here, where no
+    // threads that hold references to the library, which can still release objects) are freed here, when no
     // other thread uses the library
-    while ((item = gc->head) != NULL)
+    natsMutex_Lock(gc->lock);
+    list = gc->head;
+    gc->head = NULL;
+    natsMutex_Unlock(gc->lock);
+    while ((item = list) != NULL)
     {
-        gc->head = item->next;
+        list = item->next;
         item->next = NULL;
         (*(item->freeCb))((void*) item);
     }

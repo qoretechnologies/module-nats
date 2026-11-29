@@ -25,13 +25,52 @@ endif()
 list(APPEND QORE_DOXYGEN_MODULES DataProvider)
 find_package(Qore 3.0 REQUIRED)
 
-# Find nats.c library — if not installed, or if NATS_USE_BUNDLED is set, fetch and build the pinned release with the
-# module's fixes (see cmake/NatsSourcePatches.cmake); an installed library that was not built with them keeps the
-# races that they fix
+# Find nats.c library: an installed one is used if it was built with the module's fixes (see
+# cmake/NatsSourcePatches.cmake, cmake/PatchNatsSources.cmake), which define the symbols checked below; otherwise, or
+# if NATS_USE_BUNDLED is set, the pinned release is fetched and built with them.  NATS_USE_UNPATCHED_SYSTEM_LIBRARY
+# uses an installed library without them, which keeps the races that they fix: closing a connection whose
+# microservice endpoint the client closed when it was subscribed never returns, and a small leak at exit.
 option(NATS_USE_BUNDLED "build the pinned nats.c release with the module's fixes, also if nats.c is installed" OFF)
+option(NATS_USE_UNPATCHED_SYSTEM_LIBRARY
+    "use an installed nats.c without the module's fixes (a close of a connection can hang)" OFF)
+set(NATS_PATCH_SYMBOLS qore_nats_micro_endpoint_subscribed_hook qore_nats_gc_thread_exit_hook)
 if(NOT NATS_USE_BUNDLED)
     find_path(NATS_INCLUDE_DIR nats/nats.h)
     find_library(NATS_LIBRARY NAMES nats)
+    if(NATS_INCLUDE_DIR AND NATS_LIBRARY)
+        # the symbols that the module's fixes define, in the library's symbol table (the dynamic one of a shared
+        # library)
+        set(nats_symbols "")
+        if(CMAKE_NM)
+            execute_process(COMMAND "${CMAKE_NM}" -g "${NATS_LIBRARY}" OUTPUT_VARIABLE nats_symbols
+                ERROR_QUIET)
+            if(NOT APPLE AND NATS_LIBRARY MATCHES "\\.so")
+                execute_process(COMMAND "${CMAKE_NM}" -D "${NATS_LIBRARY}" OUTPUT_VARIABLE nats_dynamic_symbols
+                    ERROR_QUIET)
+                string(APPEND nats_symbols "${nats_dynamic_symbols}")
+            endif()
+        endif()
+        set(nats_patched TRUE)
+        foreach(symbol IN LISTS NATS_PATCH_SYMBOLS)
+            string(FIND "${nats_symbols}" "${symbol}" pos)
+            if(pos EQUAL -1)
+                set(nats_patched FALSE)
+            endif()
+        endforeach()
+        if(nats_patched)
+            message(STATUS "the installed nats.c has the module's fixes: ${NATS_LIBRARY}")
+        elseif(NATS_USE_UNPATCHED_SYSTEM_LIBRARY)
+            message(WARNING "the installed nats.c (${NATS_LIBRARY}) does not have the module's fixes "
+                "(cmake/NatsSourcePatches.cmake); it is used as NATS_USE_UNPATCHED_SYSTEM_LIBRARY is set: closing a "
+                "connection whose microservice endpoint the client closed at the moment it was subscribed never "
+                "returns, and objects released while the library is closed at exit are lost")
+        else()
+            message(STATUS "the installed nats.c (${NATS_LIBRARY}) does not have the module's fixes; the bundled "
+                "nats.c is built instead (set NATS_USE_UNPATCHED_SYSTEM_LIBRARY to use the installed one, with the "
+                "races that the fixes remove)")
+            set(NATS_USE_BUNDLED ON)
+        endif()
+    endif()
 endif()
 if(NATS_USE_BUNDLED OR NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
     message(STATUS "using the bundled nats.c: fetching v3.12.0 from GitHub")
