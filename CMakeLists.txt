@@ -25,11 +25,60 @@ endif()
 list(APPEND QORE_DOXYGEN_MODULES DataProvider)
 find_package(Qore 3.0 REQUIRED)
 
-# Find nats.c library — if not installed, fetch and build from source
-find_path(NATS_INCLUDE_DIR nats/nats.h)
-find_library(NATS_LIBRARY NAMES nats)
-if(NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
-    message(STATUS "nats.c not found locally — fetching v3.12.0 from GitHub")
+# Find nats.c library: an installed one is used if it was built with the module's fixes (see
+# cmake/NatsSourcePatches.cmake, cmake/PatchNatsSources.cmake), which define the symbols checked below; otherwise, or
+# if NATS_USE_BUNDLED is set, the pinned release is fetched and built with them.  NATS_USE_UNPATCHED_SYSTEM_LIBRARY
+# uses an installed library without them, which keeps the races that they fix: closing a connection whose
+# microservice endpoint the client closed when it was subscribed never returns, and a small leak at exit.
+option(NATS_USE_BUNDLED "build the pinned nats.c release with the module's fixes, also if nats.c is installed" OFF)
+option(NATS_USE_UNPATCHED_SYSTEM_LIBRARY
+    "use an installed nats.c without the module's fixes (a close of a connection can hang)" OFF)
+set(NATS_PATCH_SYMBOLS qore_nats_micro_endpoint_subscribed_hook qore_nats_gc_thread_exit_hook)
+if(NOT NATS_USE_BUNDLED)
+    find_path(NATS_INCLUDE_DIR nats/nats.h)
+    find_library(NATS_LIBRARY NAMES nats)
+    if(NATS_INCLUDE_DIR AND NATS_LIBRARY)
+        # the symbols that the module's fixes define, in the library's symbol table (the dynamic one of a shared
+        # library)
+        set(nats_symbols "")
+        if(NOT CMAKE_NM)
+            message(STATUS "no nm tool was found (CMAKE_NM), so the installed nats.c (${NATS_LIBRARY}) cannot be "
+                "checked for the module's fixes")
+        else()
+            execute_process(COMMAND "${CMAKE_NM}" -g "${NATS_LIBRARY}" OUTPUT_VARIABLE nats_symbols
+                ERROR_QUIET)
+            if(NOT APPLE AND NATS_LIBRARY MATCHES "\\.so(\\.|$)")
+                execute_process(COMMAND "${CMAKE_NM}" -D "${NATS_LIBRARY}" OUTPUT_VARIABLE nats_dynamic_symbols
+                    ERROR_QUIET)
+                string(APPEND nats_symbols "${nats_dynamic_symbols}")
+            endif()
+        endif()
+        set(nats_patched TRUE)
+        foreach(symbol IN LISTS NATS_PATCH_SYMBOLS)
+            string(FIND "${nats_symbols}" "${symbol}" pos)
+            if(pos EQUAL -1)
+                set(nats_patched FALSE)
+            endif()
+        endforeach()
+        if(nats_patched)
+            message(STATUS "the installed nats.c has the module's fixes: ${NATS_LIBRARY}")
+        elseif(NATS_USE_UNPATCHED_SYSTEM_LIBRARY)
+            message(WARNING "the installed nats.c (${NATS_LIBRARY}) does not have the module's fixes "
+                "(cmake/NatsSourcePatches.cmake); it is used as NATS_USE_UNPATCHED_SYSTEM_LIBRARY is set: closing a "
+                "connection whose microservice endpoint the client closed at the moment it was subscribed never "
+                "returns, and objects released while the library is closed at exit are lost")
+        else()
+            message(STATUS "the installed nats.c (${NATS_LIBRARY}) does not have the module's fixes; the bundled "
+                "nats.c is built instead (set NATS_USE_UNPATCHED_SYSTEM_LIBRARY to use the installed one, with the "
+                "races that the fixes remove)")
+            set(NATS_USE_BUNDLED ON)
+        endif()
+    endif()
+endif()
+if(NATS_USE_BUNDLED OR NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
+    # the release that the bundled build uses; cmake/NatsSourcePatches.cmake supports it
+    set(QORE_NATS_BUNDLED_VERSION 3.12.0)
+    message(STATUS "using the bundled nats.c: fetching v${QORE_NATS_BUNDLED_VERSION} from GitHub")
     include(FetchContent)
     set(NATS_BUILD_STREAMING OFF CACHE BOOL "" FORCE)
     set(NATS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -42,12 +91,12 @@ if(NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
     FetchContent_Declare(
         nats_c
         GIT_REPOSITORY https://github.com/nats-io/nats.c.git
-        GIT_TAG        v3.12.0
+        GIT_TAG        v${QORE_NATS_BUNDLED_VERSION}
         GIT_SHALLOW    TRUE
     )
     FetchContent_MakeAvailable(nats_c)
     include(cmake/PrepareNatsSources.cmake)
-    qore_prepare_nats_sources("${nats_c_SOURCE_DIR}")
+    qore_prepare_nats_sources("${nats_c_SOURCE_DIR}" ${QORE_NATS_BUNDLED_VERSION})
 
     # v3.12.0 already guards the microservice error counter against NULL errors.
     # nats.c source puts headers in src/nats.h, but installed layout is nats/nats.h.

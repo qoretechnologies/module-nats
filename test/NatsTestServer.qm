@@ -96,7 +96,10 @@ public class NatsTestServer {
         if (extra_args) {
             args += extra_args;
         }
-        server = new Process("nats-server", args);
+        # the server is ended with the process that started it, also when that process cannot end normally
+        server = new Process("nats-server", args, HAVE_PROCESS_KILL_ON_PARENT_EXIT
+            ? {"kill_on_parent_exit": True}
+            : NOTHING);
         string line = waitForLog("Listening for client connections on ");
         *list<*string> m = (line =~ x/Listening for client connections on [^ ]*:([0-9]+)/);
         if (!m[0]) {
@@ -111,6 +114,15 @@ public class NatsTestServer {
     #! Stops the server
     destructor() {
         stop();
+    }
+
+    #! Returns the process ID of the server
+    int pid() {
+%ifdef NoProcess
+        throw "NATS-TEST-ERROR", "the process module is not available";
+%else
+        return server.id();
+%endif
     }
 
     #! Stops the server and waits for it to exit

@@ -39,81 +39,12 @@ QoreNatsMicroGroup::~QoreNatsMicroGroup() {
 
 QoreNatsMicroGroup* QoreNatsMicroGroup::addGroup(const char* prefix,
         ExceptionSink* xsink) {
-    if (!group) {
-        xsink->raiseException("NATS-MICRO-ERROR", "group has been destroyed");
-        return nullptr;
-    }
-
-    microGroupConfig grp_cfg = {};
-    grp_cfg.Prefix = prefix;
-
-    microGroup* sub_grp = nullptr;
-    microError* err = microGroup_AddGroup(&sub_grp, group, &grp_cfg);
-    if (err) {
-        nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
-            "failed to add sub-group '%s'", prefix);
-        return nullptr;
-    }
-
-    return new QoreNatsMicroGroup(sub_grp, svc);
+    // the group belongs to the service, which checks that it is still available
+    return svc->addSubGroup(group, prefix, xsink);
 }
 
 int QoreNatsMicroGroup::addEndpoint(const QoreHashNode* config,
         QoreProgram* pgm, ExceptionSink* xsink) {
-    if (!group) {
-        xsink->raiseException("NATS-MICRO-ERROR", "group has been destroyed");
-        return -1;
-    }
-
-    QoreValue ep_name = config->getKeyValue("name");
-    QoreValue ep_subject = config->getKeyValue("subject");
-    QoreValue ep_handler = config->getKeyValue("handler");
-
-    if (ep_name.getType() != NT_STRING) {
-        xsink->raiseException("NATS-MICRO-ERROR",
-            "endpoint config requires 'name' field");
-        return -1;
-    }
-
-    microEndpointConfig ep_cfg = {};
-    QoreStringValueHelper ep_name_str(ep_name);
-    if (QoreNatsMicroService::checkEndpointConfig(ep_name_str->c_str(),
-            ep_handler.getType() != NT_NOTHING && ep_handler.getType() != NT_NULL, xsink)) {
-        return -1;
-    }
-    ep_cfg.Name = ep_name_str->c_str();
-    QoreStringValueHelper ep_subject_str(ep_subject);
-    if (ep_subject.getType() == NT_STRING) {
-        ep_cfg.Subject = ep_subject_str->c_str();
-    }
-
-    MicroEndpointCallbackContext* ctx = nullptr;
-    if (ep_handler.getType() != NT_NOTHING && ep_handler.getType() != NT_NULL) {
-        const ResolvedCallReferenceNode* handler =
-            ep_handler.get<const ResolvedCallReferenceNode>();
-        ctx = new MicroEndpointCallbackContext();
-        ctx->handler = handler->refRefSelf();
-        ctx->pgm = pgm;
-        ctx->pgm->ref();
-
-        ep_cfg.Handler = QoreNatsMicroService::requestHandler;
-        ep_cfg.State = ctx;
-    }
-
-    microError* err = microGroup_AddEndpoint(group, &ep_cfg);
-    if (err) {
-        if (ctx) {
-            ctx->cleanup(xsink);
-            delete ctx;
-        }
-        nats_micro_error(xsink, "NATS-MICRO-ERROR", err,
-            "failed to add endpoint '%s' to group", ep_cfg.Name);
-        return -1;
-    }
-
-    // Register with the owning service for cleanup
-    if (ctx) {
-        svc->registerHandler(ctx);
-    }
-    return 0;
+    // the group belongs to the service, which checks that it is still available
+    return svc->addGroupEndpoint(group, config, pgm, xsink);
 }

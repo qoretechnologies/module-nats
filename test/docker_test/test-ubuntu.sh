@@ -28,6 +28,8 @@ export MAKE_JOBS=4
 # install nats.c client library from source
 NATS_C_VERSION=v3.12.0
 git clone --depth 1 --branch ${NATS_C_VERSION} https://github.com/nats-io/nats.c.git /tmp/nats-c
+# the module's fixes to the client, which a bundled build applies too (cmake/NatsSourcePatches.cmake)
+cmake -DNATS_SOURCE_DIR=/tmp/nats-c -P ${MODULE_SRC_DIR}/cmake/PatchNatsSources.cmake
 
 # patch nats.c bug: _update_last_error() called unconditionally even when
 # err is NULL, causing NumErrors to increment on every successful request
