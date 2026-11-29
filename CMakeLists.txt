@@ -76,7 +76,9 @@ if(NOT NATS_USE_BUNDLED)
     endif()
 endif()
 if(NATS_USE_BUNDLED OR NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
-    message(STATUS "using the bundled nats.c: fetching v3.12.0 from GitHub")
+    # the release that the bundled build uses; cmake/NatsSourcePatches.cmake supports it
+    set(QORE_NATS_BUNDLED_VERSION 3.12.0)
+    message(STATUS "using the bundled nats.c: fetching v${QORE_NATS_BUNDLED_VERSION} from GitHub")
     include(FetchContent)
     set(NATS_BUILD_STREAMING OFF CACHE BOOL "" FORCE)
     set(NATS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -89,12 +91,12 @@ if(NATS_USE_BUNDLED OR NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
     FetchContent_Declare(
         nats_c
         GIT_REPOSITORY https://github.com/nats-io/nats.c.git
-        GIT_TAG        v3.12.0
+        GIT_TAG        v${QORE_NATS_BUNDLED_VERSION}
         GIT_SHALLOW    TRUE
     )
     FetchContent_MakeAvailable(nats_c)
     include(cmake/PrepareNatsSources.cmake)
-    qore_prepare_nats_sources("${nats_c_SOURCE_DIR}" 3.12.0)
+    qore_prepare_nats_sources("${nats_c_SOURCE_DIR}" ${QORE_NATS_BUNDLED_VERSION})
 
     # v3.12.0 already guards the microservice error counter against NULL errors.
     # nats.c source puts headers in src/nats.h, but installed layout is nats/nats.h.

@@ -97,7 +97,7 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
 
     globalTearDown() {
         if (server) {
-            server.stop();
+            stopServer(server);
         }
     }
 
@@ -120,6 +120,9 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
     }
 
     #! The time limit of a wait for an event, which only keeps a regression from hanging the test
+    /** A regression can take up to two limits (60 s) to fail: a handler's wait and then a close's wait, which is within
+        the 300 s limit of the test runner
+    */
     const EventTimeout = 30s;
 
     #! Returns the next value of the queue, or throws TEST-TIMEOUT if none arrives within the time limit
@@ -146,18 +149,36 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
             "close cannot be ended\n", what, EventTimeout);
         # exit() ends the process at once: the servers are stopped first
         foreach NatsTestServer s in (servers) {
-            stderr.printf("stopping nats-server PID %d\n", s.pid());
-            s.stop();
+            # the process is ended whatever happens here
+            try {
+                stderr.printf("stopping nats-server PID %d\n", s.pid());
+                s.stop();
+            } catch (hash<ExceptionInfo> ex) {
+                stderr.printf("cannot stop a nats-server: %s: %s\n", ex.err, ex.desc);
+            }
         }
         stderr.sync();
         exit(1);
     }
 
-    #! Starts a server, which a test that cannot end normally stops
+    #! Starts a server, which a test that cannot end normally stops until stopServer() stops it
     private static NatsTestServer startServer() {
         NatsTestServer s();
         servers += s;
         return s;
+    }
+
+    #! Stops a server that startServer() started
+    private static stopServer(NatsTestServer s) {
+        s.stop();
+        int i = 0;
+        foreach NatsTestServer started in (servers) {
+            if (started == s) {
+                splice servers, i, 1;
+                break;
+            }
+            ++i;
+        }
     }
 
     #! Disarms the endpoint subscription hook; a close of the hook's thread that does not return ends the process
@@ -440,12 +461,13 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
     #! the client closes the connection when its server is gone, which stops the service; the close releases it
     clientClosedTest() {
         NatsTestServer own = startServer();
+        on_exit stopServer(own);
         Queue closed();
         Queue released();
         NatsConnection conn = connectOnce(own, closed);
         NatsMicroService svc = createService(conn, "svc_client_closed", "rel.client-closed", released);
         conn.flush();
-        own.stop();
+        stopServer(own);
         # the client closed the connection: the subscriptions of the service are closed
         assertTrue(getEvent(closed, "the client closes the connection"));
         closeReturns(conn, "the close returns");
@@ -458,12 +480,13 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
     #! a service deleted after the client closed its connection cannot drain; the close releases it
     clientClosedDeletedTest() {
         NatsTestServer own = startServer();
+        on_exit stopServer(own);
         Queue closed();
         Queue released();
         NatsConnection conn = connectOnce(own, closed);
         NatsMicroService svc = createService(conn, "svc_client_deleted", "rel.client-deleted", released);
         conn.flush();
-        own.stop();
+        stopServer(own);
         assertTrue(getEvent(closed, "the client closes the connection"));
         delete svc;
         closeReturns(conn, "the close returns");

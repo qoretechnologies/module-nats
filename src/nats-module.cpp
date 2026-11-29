@@ -38,6 +38,7 @@
 #include <pthread.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -205,7 +206,8 @@ struct DebugLateFree {
     std::atomic<bool> freed{false};
 };
 
-DebugLateFree debug_late_free;
+// never destroyed: a thread of the client can use it while the process exits
+DebugLateFree& debug_late_free = *new DebugLateFree;
 
 // the free function of the test object; called by the client
 void debug_late_free_item(void*) {
@@ -300,7 +302,8 @@ struct DebugEndpointHook {
 //! the time limit of the hook's waits for its closing thread, which only keeps a regression from hanging a test
 constexpr std::chrono::seconds debug_hook_timeout(30);
 
-DebugEndpointHook debug_endpoint_hook;
+// never destroyed: the closing thread can still run (and is detached) when the process exits
+DebugEndpointHook& debug_endpoint_hook = *new DebugEndpointHook;
 
 // runs on the thread that subscribes an endpoint: a close by the C client (as when the server is gone) is started
 // in another thread, which first checks if it can take the connection lock (the patched client holds it from the
@@ -326,6 +329,13 @@ void debug_endpoint_subscribed(natsConnection* nc, const char* subject) {
             // the close takes the lock when the subscribing thread releases it
         } else {
             pthread_mutex_unlock(conn_lock);
+        }
+        if (getenv("QORE_NATS_DEBUG_HOOK_CLOSER_HANGS")) {
+            // only to check the failure path of a test: the close does not return
+            std::unique_lock<std::mutex> l(debug_endpoint_hook.m);
+            debug_endpoint_hook.checked = true;
+            debug_endpoint_hook.cond.notify_all();
+            debug_endpoint_hook.cond.wait(l, [] { return false; });
         }
         natsConnection_Close(nc);
         std::lock_guard<std::mutex> l(debug_endpoint_hook.m);
@@ -379,7 +389,9 @@ static QoreValue f_dbg_micro_endpoint_subscribed_hook(const QoreListNode* args, 
         if (debug_endpoint_hook.closer.joinable()
             && !debug_endpoint_hook.cond.wait_for(lock, debug_hook_timeout,
                 [] { return debug_endpoint_hook.closer_done; })) {
-            // the thread is left as it is: its close does not return, and the process cannot end normally
+            // the thread is detached, as its close does not return (it still uses the hook's state, which is never
+            // destroyed); the process cannot end normally
+            debug_endpoint_hook.closer.detach();
             xsink->raiseException("NATS-DEBUG-ERROR", "the closing thread of the hook did not end within %d "
                 "seconds: its close of the connection does not return", (int)debug_hook_timeout.count());
             return QoreValue();
