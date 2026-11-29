@@ -58,6 +58,8 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
     private {
         string url;
         *NatsTestServer server;
+        #! the servers that the test started, which a test that cannot end normally stops (see failHungClose())
+        static list<NatsTestServer> servers = ();
     }
 
     const ReleasedError = "the microservice was released when its connection was closed";
@@ -89,7 +91,7 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
     }
 
     globalSetUp() {
-        server = new NatsTestServer();
+        server = startServer();
         url = server.url;
     }
 
@@ -142,8 +144,32 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
     private static failHungClose(string what) {
         stderr.printf("FAILURE: %s: NatsConnection::close() did not return within %y; the process is ended, as the "
             "close cannot be ended\n", what, EventTimeout);
+        # exit() ends the process at once: the servers are stopped first
+        foreach NatsTestServer s in (servers) {
+            stderr.printf("stopping nats-server PID %d\n", s.pid());
+            s.stop();
+        }
         stderr.sync();
         exit(1);
+    }
+
+    #! Starts a server, which a test that cannot end normally stops
+    private static NatsTestServer startServer() {
+        NatsTestServer s();
+        servers += s;
+        return s;
+    }
+
+    #! Disarms the endpoint subscription hook; a close of the hook's thread that does not return ends the process
+    private static disarmEndpointHook(string what) {
+        try {
+            call_function("Qore::Nats::dbg_micro_endpoint_subscribed_hook");
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "NATS-DEBUG-ERROR" && ex.desc =~ /did not end/) {
+                failHungClose(what);
+            }
+            rethrow;
+        }
     }
 
     #! Closes the connection in another thread and checks that the close returns within the time limit
@@ -413,7 +439,7 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
 
     #! the client closes the connection when its server is gone, which stops the service; the close releases it
     clientClosedTest() {
-        NatsTestServer own();
+        NatsTestServer own = startServer();
         Queue closed();
         Queue released();
         NatsConnection conn = connectOnce(own, closed);
@@ -431,7 +457,7 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
 
     #! a service deleted after the client closed its connection cannot drain; the close releases it
     clientClosedDeletedTest() {
-        NatsTestServer own();
+        NatsTestServer own = startServer();
         Queue closed();
         Queue released();
         NatsConnection conn = connectOnce(own, closed);
@@ -515,7 +541,7 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         if (!callDebug("dbg_micro_endpoint_subscribed_hook", "rel.subscribed")) {
             return;
         }
-        on_exit call_function("Qore::Nats::dbg_micro_endpoint_subscribed_hook");
+        on_exit disarmEndpointHook("the hook's closing thread ends");
         svc.addEndpoint(cast<hash<NatsMicroEndpointConfig>>({
             "name": "subscribed",
             "subject": "rel.subscribed",
@@ -523,7 +549,7 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         }));
         # the hook's closing thread is joined: it closed the connection, after the completion handler was set if
         # the client has the fix; the unpatched client closed the subscription first, and the close then hung
-        call_function("Qore::Nats::dbg_micro_endpoint_subscribed_hook");
+        disarmEndpointHook("the hook's closing thread ends");
         closeReturns(conn, "the close returns");
         assertEq(1, released.size(), "the handler is released when the close returns");
         checkReleased(svc);
@@ -543,12 +569,16 @@ public class MicroServiceReleaseTest inherits QUnit::Test {
         script.file.close();
         string output = backquote(sprintf("%s --enable-debug %s 2>&1", shellQuote(QORE_ARGV[0]),
             shellQuote(script.path)));
-        *list<*string> skip = (output =~ x/skip: (NO-FUNCTION|NATS-DEBUG-ERROR): ([^\n]*)/);
+        # only a release build of the module, or one with an unpatched client, skips; any other error fails
+        *list<*string> skip = regex_extract(output, "skip: (NO-FUNCTION: [^\n]*|NATS-DEBUG-ERROR: the NATS C client "
+            "is not the module's patched copy)");
         if (skip) {
             testSkip(sprintf("the test needs a debug build of the module with its patched NATS C client: %s",
-                skip[1]));
+                skip[0]));
         }
         assertRegex("armed: True", output, "the object is given to the collector when the library closes");
+        assertFalse(output =~ /nats debug: the library was not closed/,
+            sprintf("the library is closed at exit within its time limit: %s", output));
         assertRegex("nats debug: the late garbage was freed", output, "the client freed the object");
     }
 

@@ -34,7 +34,8 @@ cmake -DCMAKE_INSTALL_PREFIX=/usr/local ..
 cmake -DNATS_USE_BUNDLED=ON ..
     @endverbatim
 
-    To patch a nats.c 3.12.0 checkout before building and installing it:
+    To patch a nats.c checkout of a supported release (3.12.0 or 3.13.0) before building and installing it (a
+    checkout that has the fixes is left as it is, and one that is neither is refused):
     @verbatim
 cmake -DNATS_SOURCE_DIR=<nats.c checkout> -P cmake/PatchNatsSources.cmake
     @endverbatim

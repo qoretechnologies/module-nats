@@ -44,7 +44,8 @@ closed at the moment it was subscribed never completed, so that closing its
 connection never returned, and objects that the client's threads released
 while the library was closed at exit were lost.
 `cmake -DNATS_SOURCE_DIR=<checkout> -P cmake/PatchNatsSources.cmake` patches a
-nats.c 3.12.0 checkout before it is built and installed. An installed libnats
+nats.c 3.12.0 or 3.13.0 checkout before it is built and installed (a checkout
+that has the fixes is left as it is; one that is neither is refused). An installed libnats
 without the fixes is used only with `-DNATS_USE_UNPATCHED_SYSTEM_LIBRARY=ON`,
 with a warning: it keeps both races (a rare `close()` hang, a rare leak at
 exit). The downloaded sources remain unchanged; hash checks require reviewing

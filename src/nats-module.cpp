@@ -38,6 +38,7 @@
 #include <pthread.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -290,9 +291,14 @@ struct DebugEndpointHook {
     bool checked = false;
     //! the closing thread found the connection lock held by the subscribing thread
     bool lock_held = false;
+    //! the closing thread ended
+    bool closer_done = false;
     //! the thread that closes the connection
     std::thread closer;
 };
+
+//! the time limit of the hook's waits for its closing thread, which only keeps a regression from hanging a test
+constexpr std::chrono::seconds debug_hook_timeout(30);
 
 DebugEndpointHook debug_endpoint_hook;
 
@@ -322,13 +328,13 @@ void debug_endpoint_subscribed(natsConnection* nc, const char* subject) {
             pthread_mutex_unlock(conn_lock);
         }
         natsConnection_Close(nc);
-        if (!held) {
-            std::lock_guard<std::mutex> l(debug_endpoint_hook.m);
-            debug_endpoint_hook.checked = true;
-            debug_endpoint_hook.cond.notify_all();
-        }
+        std::lock_guard<std::mutex> l(debug_endpoint_hook.m);
+        debug_endpoint_hook.checked = true;
+        debug_endpoint_hook.closer_done = true;
+        debug_endpoint_hook.cond.notify_all();
     });
-    debug_endpoint_hook.cond.wait(lock, [] { return debug_endpoint_hook.checked; });
+    // if the close does not return (a regression), the subscription goes on, and disarming the hook reports it
+    debug_endpoint_hook.cond.wait_for(lock, debug_hook_timeout, [] { return debug_endpoint_hook.checked; });
 }
 }
 
@@ -361,19 +367,29 @@ static QoreValue f_dbg_micro_endpoint_subscribed_hook(const QoreListNode* args, 
         debug_endpoint_hook.triggered = false;
         debug_endpoint_hook.checked = false;
         debug_endpoint_hook.lock_held = false;
+        debug_endpoint_hook.closer_done = false;
         qore_nats_micro_endpoint_subscribed_hook = debug_endpoint_subscribed;
         return QoreValue();
     }
     std::thread closer;
     bool triggered, held;
     {
-        std::lock_guard<std::mutex> lock(debug_endpoint_hook.m);
+        std::unique_lock<std::mutex> lock(debug_endpoint_hook.m);
         debug_endpoint_hook.armed = false;
+        if (debug_endpoint_hook.closer.joinable()
+            && !debug_endpoint_hook.cond.wait_for(lock, debug_hook_timeout,
+                [] { return debug_endpoint_hook.closer_done; })) {
+            // the thread is left as it is: its close does not return, and the process cannot end normally
+            xsink->raiseException("NATS-DEBUG-ERROR", "the closing thread of the hook did not end within %d "
+                "seconds: its close of the connection does not return", (int)debug_hook_timeout.count());
+            return QoreValue();
+        }
         closer.swap(debug_endpoint_hook.closer);
         triggered = debug_endpoint_hook.triggered;
         held = debug_endpoint_hook.lock_held;
     }
     if (closer.joinable()) {
+        // the thread has ended its work
         closer.join();
     }
     return triggered ? QoreValue(held) : QoreValue();
@@ -496,11 +512,18 @@ static void nats_module_delete() {
         return;
     }
     // nats.c library cleanup; wait for async operations to finish
-    nats_CloseAndWait(5000);
+    natsStatus close_status = nats_CloseAndWait(5000);
 #ifdef DEBUG
     if (debug_late_free.armed) {
-        // see f_dbg_gc_free_after_collector_exit()
-        fprintf(stderr, "nats debug: the late garbage was %s\n", debug_late_free.freed.load() ? "freed" : "lost");
+        // see f_dbg_gc_free_after_collector_exit(); the library frees the object, if at all, when its last thread
+        // ended, which a timeout of the close does not tell
+        if (close_status == NATS_TIMEOUT) {
+            fprintf(stderr, "nats debug: the library was not closed within 5 seconds\n");
+        } else {
+            fprintf(stderr, "nats debug: the late garbage was %s\n", debug_late_free.freed.load() ? "freed" : "lost");
+        }
     }
+#else
+    (void)close_status;
 #endif
 }

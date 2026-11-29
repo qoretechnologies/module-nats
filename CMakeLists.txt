@@ -41,10 +41,13 @@ if(NOT NATS_USE_BUNDLED)
         # the symbols that the module's fixes define, in the library's symbol table (the dynamic one of a shared
         # library)
         set(nats_symbols "")
-        if(CMAKE_NM)
+        if(NOT CMAKE_NM)
+            message(STATUS "no nm tool was found (CMAKE_NM), so the installed nats.c (${NATS_LIBRARY}) cannot be "
+                "checked for the module's fixes")
+        else()
             execute_process(COMMAND "${CMAKE_NM}" -g "${NATS_LIBRARY}" OUTPUT_VARIABLE nats_symbols
                 ERROR_QUIET)
-            if(NOT APPLE AND NATS_LIBRARY MATCHES "\\.so")
+            if(NOT APPLE AND NATS_LIBRARY MATCHES "\\.so(\\.|$)")
                 execute_process(COMMAND "${CMAKE_NM}" -D "${NATS_LIBRARY}" OUTPUT_VARIABLE nats_dynamic_symbols
                     ERROR_QUIET)
                 string(APPEND nats_symbols "${nats_dynamic_symbols}")
@@ -91,7 +94,7 @@ if(NATS_USE_BUNDLED OR NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
     )
     FetchContent_MakeAvailable(nats_c)
     include(cmake/PrepareNatsSources.cmake)
-    qore_prepare_nats_sources("${nats_c_SOURCE_DIR}")
+    qore_prepare_nats_sources("${nats_c_SOURCE_DIR}" 3.12.0)
 
     # v3.12.0 already guards the microservice error counter against NULL errors.
     # nats.c source puts headers in src/nats.h, but installed layout is nats/nats.h.
