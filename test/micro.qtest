@@ -30,6 +30,7 @@
 
 %requires QUnit
 %requires nats
+%requires ./NatsTestServer.qm
 
 %exec-class MicroTest
 
@@ -37,11 +38,15 @@ public class MicroTest inherits QUnit::Test {
     private {
         int port;
         string url;
-        *int nats_pid;
-        string pid_file;
+        *NatsTestServer server;
     }
 
     constructor() : QUnit::Test("MicroTest", "1.0") {
+        if (!NatsTestServer::available()) {
+            addTestCase("process module dependency", sub () { testSkip("process module not available"); });
+            set_return_value(main());
+            return;
+        }
         addTestCase("basic micro service test", \basicServiceTest());
         addTestCase("named arguments test", \namedArgumentTest());
         addTestCase("micro service info test", \serviceInfoTest());
@@ -53,6 +58,7 @@ public class MicroTest inherits QUnit::Test {
         addTestCase("micro string response test", \stringResponseTest());
         addTestCase("micro stop test", \stopTest());
         addTestCase("micro no endpoint test", \noEndpointTest());
+        addTestCase("micro service destroyed with a request in flight", \destroyInFlightTest());
 
         # negative tests
         addTestCase("micro invalid config test", \invalidConfigTest());
@@ -61,41 +67,17 @@ public class MicroTest inherits QUnit::Test {
     }
 
     private startServer() {
-        port = 10000 + (rand() % 50000);
-        pid_file = sprintf("/tmp/nats-micro-test-%d.pid", port);
-        list<string> args = ("nats-server", "-p", string(port), "-a", "127.0.0.1",
-            "--pid", pid_file);
-        string cmd = foldl $1 + " " + $2, args;
-        cmd += " &";
-        system(cmd);
-        # Wait for pid file
-        for (int i = 0; i < 50; ++i) {
-            if (is_file(pid_file)) {
-                nats_pid = trim(ReadOnlyFile::readTextFile(pid_file)).toInt();
-                break;
-            }
-            usleep(100000);
+        if (!NatsTestServer::available()) {
+            return;
         }
-        if (!nats_pid) {
-            throw "NATS-TEST-ERROR", sprintf("nats-server failed to start on port %d", port);
-        }
-        url = sprintf("nats://127.0.0.1:%d", port);
+        server = new NatsTestServer();
+        port = server.port;
+        url = server.url;
     }
 
     private stopServer() {
-        if (nats_pid) {
-            kill(nats_pid, SIGTERM);
-            # Wait for process to exit
-            for (int i = 0; i < 50; ++i) {
-                if (!is_file(sprintf("/proc/%d/status", nats_pid))) {
-                    break;
-                }
-                usleep(100000);
-            }
-            nats_pid = NOTHING;
-        }
-        if (is_file(pid_file)) {
-            unlink(pid_file);
+        if (server) {
+            server.stop();
         }
     }
 
@@ -152,6 +134,51 @@ public class MicroTest inherits QUnit::Test {
         svc.stop();
         assertTrue(svc.isStopped());
         conn.close();
+    }
+
+    #! requests that are queued for a service when it is destroyed are handled with valid handlers
+    destroyInFlightTest() {
+        NatsConnection conn(url);
+        on_exit conn.close();
+        Queue started();
+        Queue go();
+        Queue handled();
+        NatsMicroService svc = conn.createMicroService(cast<hash<NatsMicroServiceConfig>>({
+            "name": "in-flight",
+            "version": "1.0.0",
+            "endpoint": cast<hash<NatsMicroEndpointConfig>>({
+                "name": "slow",
+                "subject": "test.in-flight",
+                "handler": *data sub (hash<auto> req) {
+                    if (req.data == binary("first")) {
+                        # a second request is queued behind this one: once the connection is flushed, the service
+                        # connection has received it
+                        conn.publish("test.in-flight", binary("second"));
+                        conn.flush();
+                        started.push(True);
+                        go.get();
+                    }
+                    handled.push(req.data);
+                    return binary("done");
+                },
+            }),
+        }));
+
+        Queue replies();
+        background sub () {
+            try {
+                replies.push(conn.request("test.in-flight", binary("first"), 10s).data);
+            } catch (hash<ExceptionInfo> ex) {
+                replies.push(ex.err);
+            }
+        }();
+        assertTrue(started.get(), "the first request is being handled");
+        # the service is destroyed while it handles the first request and the second one is queued
+        delete svc;
+        go.push(True);
+        assertEq(binary("done"), replies.get(), "the first request is answered");
+        assertEq(binary("first"), handled.get());
+        assertEq(binary("second"), handled.get(), "the queued request is handled");
     }
 
     serviceInfoTest() {

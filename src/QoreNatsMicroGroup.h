@@ -32,8 +32,9 @@
 #include "QoreNatsMicroService.h"
 
 //! C++ wrapper for microGroup
-/** The microGroup is owned by the microService; we do NOT destroy it.
-    We keep a reference to the owning QoreNatsMicroService for handler registration.
+/** The microGroup is owned by the microService, which frees it; the group is used only through the owning
+    QoreNatsMicroService, which uses it only while the service is available (a service is released when its
+    connection is closed, qore#7877).
 */
 class QoreNatsMicroGroup : public AbstractPrivateData {
 public:
@@ -52,7 +53,7 @@ public:
 
 private:
     microGroup* group = nullptr;
-    QoreNatsMicroService* svc;  //!< borrowed reference to owning service
+    QoreNatsMicroService* svc;  //!< the owning service, referenced while the group exists
 
     // non-copyable
     QoreNatsMicroGroup(const QoreNatsMicroGroup&) = delete;

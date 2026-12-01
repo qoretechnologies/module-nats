@@ -31,9 +31,17 @@ public namespace NatsDataProvider {
     @since NatsDataProvider 1.0
 */
 public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnectionWithInfo {
+    #! Returns the functional domains of the connection's clients (qoretechnologies/qore#7097)
+    /** The clients connect to a NATS server, also those of NatsTlsConnectionProvider
+    */
+    private final int getConnectionDomainsImpl() {
+        return DOM_NETWORK;
+    }
+
     public {
         #! Connection scheme info
-        const ConnectionScheme = <ConnectionSchemeInfo>{
+        const ConnectionScheme = ConnectionProvider::connection_scheme_presentation("NatsDataProvider",
+            "NatsConnectionProvider", "en", <ConnectionSchemeInfo>{
             "display_name": "NATS Connection",
             "short_desc": "A connection to a NATS server",
             "desc": "A connection to a NATS messaging server for publish/subscribe, "
@@ -72,7 +80,7 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
                     "sensitive": True,
                 },
             },
-        };
+        });
     }
 
     #! Creates the NatsConnectionProvider object
@@ -185,7 +193,8 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
 public class NatsTlsConnectionProvider inherits NatsConnectionProvider {
     public {
         #! Connection scheme info for TLS
-        const ConnectionScheme = <ConnectionSchemeInfo>{
+        const ConnectionScheme = ConnectionProvider::connection_scheme_presentation("NatsDataProvider",
+            "NatsTlsConnectionProvider", "en", <ConnectionSchemeInfo>{
             "display_name": "NATS TLS Connection",
             "short_desc": "A TLS-encrypted connection to a NATS server",
             "desc": "A TLS-encrypted connection to a NATS messaging server.\n\n"
@@ -199,7 +208,7 @@ public class NatsTlsConnectionProvider inherits NatsConnectionProvider {
                 "tls": "natss",
             },
             "options": NatsConnectionProvider::ConnectionScheme.options,
-        };
+        });
     }
 
     #! Creates the NatsTlsConnectionProvider object

@@ -30,6 +30,8 @@
 #include "nats-module.h"
 
 #include <cstdarg>
+#include <memory>
+#include <mutex>
 
 //! Raise a Qore exception from a natsStatus error code
 /** @param xsink the exception sink
@@ -38,7 +40,7 @@
     @param fmt printf-style format string for the description
 */
 DLLLOCAL void nats_error(ExceptionSink* xsink, const char* err, natsStatus s,
-    const char* fmt, ...);
+    const char* fmt, ...) QORE_PRINTF_FORMAT(4, 5);
 
 //! Raise a Qore exception from a natsStatus error code with JetStream error code
 /** @param xsink the exception sink
@@ -48,7 +50,7 @@ DLLLOCAL void nats_error(ExceptionSink* xsink, const char* err, natsStatus s,
     @param fmt printf-style format string for the description
 */
 DLLLOCAL void nats_js_error(ExceptionSink* xsink, const char* err, natsStatus s,
-    jsErrCode jerr, const char* fmt, ...);
+    jsErrCode jerr, const char* fmt, ...) QORE_PRINTF_FORMAT(5, 6);
 
 //! Raise a Qore exception from a microError
 /** @param xsink the exception sink
@@ -57,7 +59,7 @@ DLLLOCAL void nats_js_error(ExceptionSink* xsink, const char* err, natsStatus s,
     @param fmt printf-style format string for the description
 */
 DLLLOCAL void nats_micro_error(ExceptionSink* xsink, const char* err, microError* me,
-    const char* fmt, ...);
+    const char* fmt, ...) QORE_PRINTF_FORMAT(4, 5);
 
 //! Convert a natsMsg to a hash<NatsMsgInfo>
 /** @param msg the NATS message (caller retains ownership)
@@ -73,12 +75,81 @@ DLLLOCAL QoreHashNode* nats_msg_to_hash(natsMsg* msg, ExceptionSink* xsink);
 */
 DLLLOCAL int check_nats_network_access(const char* url, ExceptionSink* xsink);
 
-//! Check sandbox filesystem access for a file path
-/** @param path the file path to check
-    @param xsink the exception sink
-    @return 0 on success (or no sandbox active), -1 if access was denied
+//! Makes the TCP connections of a NATS connection under the network sandbox of the code that created it
+/** The NATS C client makes the first connection of a NATS connection on the thread that creates it, and every
+    reconnection on its own reconnect thread, which %Qore did not start: to the configured servers, and to the servers
+    that the cluster reports (discovered servers), whose addresses come from the server.  When a sandbox governs the
+    code that creates the connection, the dialer is installed as the client's proxy connection handler, so that every
+    connection is made under that sandbox, on whatever thread: the host name is resolved, and each address is checked
+    against the network policy before it is connected to, exactly like the first connection.
+
+    The dialer must outlive the C client connection, whose reconnect thread uses it; natsConnection_Destroy() joins
+    that thread.
 */
-DLLLOCAL int check_nats_file_access(const char* path, ExceptionSink* xsink);
+class NatsSandboxDialer {
+public:
+    //! Captures the sandbox of the current thread
+    /** @param timeout_ms the connect timeout of the connection (\c connect_timeout_ms); 0 for the C client's default
+        @param order_ip the IP resolution order of the connection (\c ip_resolution_order): 4, 6, 46, 64, or 0 for
+        any
+        @param no_randomize true if the addresses of a host are tried in the order that the resolver returns them
+    */
+    DLLLOCAL NatsSandboxDialer(int64 timeout_ms, int order_ip, bool no_randomize);
+
+    //! Returns true if a sandbox governed the code that created the dialer
+    DLLLOCAL bool isSandboxed() const {
+        return sandbox.isSandboxed();
+    }
+
+    //! The C client's proxy connection handler; \a closure is the dialer
+    DLLLOCAL static natsStatus connect(natsSock* fd, char* host, int port, void* closure);
+
+    //! Moves an exception raised while the first connection was made (a cancellation) to \a xsink
+    /** The first connection is made on the %Qore thread that creates the connection, which can receive the exception;
+        called when natsConnection_Connect() returns, after which an exception raised on another thread is discarded
+    */
+    DLLLOCAL void takeException(ExceptionSink* xsink);
+
+private:
+    //! the sandbox of the code that created the connection
+    QoreSandboxCapture sandbox;
+    //! the connect timeout in milliseconds
+    int64 timeout_ms;
+    //! the IP resolution order: 4, 6, 46, 64, or 0 for any
+    int order_ip;
+    //! true if the addresses of a host are not shuffled
+    bool no_randomize;
+
+    //! protects pending and initial
+    std::mutex m;
+    //! an exception raised while the first connection was made
+    std::unique_ptr<ExceptionSink> pending;
+    //! true until takeException() is called
+    bool initial = true;
+
+    DLLLOCAL natsStatus connectIntern(natsSock* fd, const char* host, int port);
+    DLLLOCAL natsStatus connectAddress(natsSock* fd, const struct addrinfo* ai, int64 timeout_ms,
+        ExceptionSink& xsink);
+    DLLLOCAL void keepException(ExceptionSink& xsink);
+
+    // non-copyable
+    NatsSandboxDialer(const NatsSandboxDialer&) = delete;
+    NatsSandboxDialer& operator=(const NatsSandboxDialer&) = delete;
+};
+
+//! Checks that the code that creates a connection may read a file given in the connection options
+/** The module's code runs with its own Program's options, so a file path that the calling code gives is refused with
+    \c PERMISSION-DENIED if that code is restricted from the \c FILESYSTEM functional domain (for example with
+    \c PO_NO_FILESYSTEM); the file-system policy of a sandbox that governs the code is checked too.  The options are
+    given when the connection is created, so the creating code is judged (qore_caller_restricts_domain()): a
+    connection that the host configured keeps using the host's files when it is lent to restricted code.
+
+    @param option the name of the option, for the error message
+    @param path the file path to check
+    @param xsink the exception sink
+    @return 0 on success, -1 if access was denied (an exception is raised)
+*/
+DLLLOCAL int check_nats_file_access(const char* option, const char* path, ExceptionSink* xsink);
 
 //! Convert a kvEntry to a hash<NatsKVEntry>
 /** @param entry the KV entry (caller retains ownership)

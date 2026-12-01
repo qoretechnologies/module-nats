@@ -37,18 +37,29 @@
 %requires nats
 %requires NatsUtil
 
+# the nats CLI processes are run with the process module
+%try-module process >= 2.2
+%define NoProcess
+%endtry
+
+%requires ./NatsTestServer.qm
+
 %exec-class NatsInteropTest
 
 public class NatsInteropTest inherits QUnit::Test {
     private {
         int port;
         string url;
-        *int nats_pid;
-        string pid_file;
         bool cli_available = False;
+        *NatsTestServer server;
     }
 
     constructor() : QUnit::Test("NatsInteropTest", "1.0") {
+%ifdef NoProcess
+        addTestCase("process module dependency", \missingProcessModule());
+        set_return_value(main());
+        return;
+%endif
         # Verify the nats CLI is available before registering tests
         if (system("command -v nats > /dev/null 2>&1")) {
             addTestCase("NATS CLI dependency", \missingCli());
@@ -77,42 +88,35 @@ public class NatsInteropTest inherits QUnit::Test {
     }
 
     private startServer() {
-        port = 10000 + (rand() % 50000);
-        pid_file = sprintf("/tmp/nats-interop-test-%d.pid", port);
-        string cmd = sprintf("nats-server -p %d -a 127.0.0.1 --pid %s -js &", port, pid_file);
-        system(cmd);
-        # Wait for pid file
-        for (int i = 0; i < 50; ++i) {
-            if (is_file(pid_file)) {
-                nats_pid = trim(ReadOnlyFile::readTextFile(pid_file)).toInt();
-                break;
-            }
-            usleep(100000);
-        }
-        if (!nats_pid) {
-            throw "NATS-TEST-ERROR", sprintf("nats-server failed to start on port %d", port);
-        }
-        url = sprintf("nats://127.0.0.1:%d", port);
+        server = new NatsTestServer(("-js",));
+        port = server.port;
+        url = server.url;
     }
 
     private stopServer() {
-        if (nats_pid) {
-            kill(nats_pid, SIGTERM);
-            # Wait for process to exit — portable check via kill(pid, 0)
-            for (int i = 0; i < 50; ++i) {
-                try {
-                    kill(nats_pid, 0);
-                } catch () {
-                    break;
-                }
-                usleep(100000);
-            }
-            nats_pid = NOTHING;
-        }
-        if (is_file(pid_file)) {
-            unlink(pid_file);
+        if (server) {
+            server.stop();
         }
     }
+
+%ifndef NoProcess
+    #! Starts the nats CLI with the given arguments and the server URL
+    private Process startCli(list<string> args) {
+        return new Process("nats", args + ("-s", url));
+    }
+
+    #! Waits for a nats CLI process to exit and returns its standard output
+    /** If it does not exit in time, it is terminated, so that no test waits for it
+    */
+    private string waitCli(Process cli, timeout timeout_ms = 10s) {
+        if (!cli.wait(timeout_ms)) {
+            cli.terminate();
+            cli.wait();
+            throw "NATS-TEST-ERROR", sprintf("the nats CLI did not exit within %d ms", timeout_ms);
+        }
+        return cli.readStdout(1024 * 1024) ?? "";
+    }
+%endif
 
     globalSetUp() {
         if (cli_available) {
@@ -128,6 +132,10 @@ public class NatsInteropTest inherits QUnit::Test {
 
     private nothing missingCli() {
         testSkip("nats CLI not available");
+    }
+
+    private nothing missingProcessModule() {
+        testSkip("process module not available");
     }
 
     private string natsCmd(string args) {
@@ -162,14 +170,14 @@ public class NatsInteropTest inherits QUnit::Test {
     # Core NATS: Qore publishes, nats CLI subscribes (--raw --count=1)
     # ----------------------------------------------------------------
     qorePubCliSubTest() {
-        string output;
-        Counter cnt(1);
-
-        # Start CLI subscriber in a background thread
-        background cliSubHelper("interop.qore-to-cli", \output, cnt);
-
-        # Give the CLI subscriber time to connect
-        usleep(500000);
+%ifndef NoProcess
+        # Start the CLI subscriber and wait until its subscription is active
+        Process cli = startCli(("sub", "interop.qore-to-cli", "--count=1", "--raw", "--timeout=10s"));
+        on_exit if (cli.running()) {
+            cli.terminate();
+            cli.wait();
+        }
+        server.waitForSubscription("interop.qore-to-cli");
 
         # Qore publishes
         NatsConnection conn(url);
@@ -177,13 +185,8 @@ public class NatsInteropTest inherits QUnit::Test {
         conn.flush();
         conn.close();
 
-        cnt.waitForZero(10s);
-        assertEq("hello from qore", trim(output));
-    }
-
-    private cliSubHelper(string subject, reference<string> output, Counter cnt) {
-        on_exit cnt.dec();
-        output = backquote(natsCmd(sprintf("sub %s --count=1 --raw --timeout=10s 2>/dev/null", subject)));
+        assertEq("hello from qore", trim(waitCli(cli)));
+%endif
     }
 
     # ----------------------------------------------------------------
@@ -222,13 +225,14 @@ public class NatsInteropTest inherits QUnit::Test {
     # Core NATS: Qore sends request, nats CLI replies
     # ----------------------------------------------------------------
     qoreRequestCliReplyTest() {
-        Counter cli_cnt(1);
-
-        # Start CLI responder in background
-        background cliReplyHelper("interop.qore-request", "pong-from-cli", cli_cnt);
-
-        # Give CLI responder time to subscribe
-        usleep(500000);
+%ifndef NoProcess
+        # Start the CLI responder and wait until its subscription is active
+        Process cli = startCli(("reply", "interop.qore-request", "pong-from-cli", "--count=1"));
+        on_exit if (cli.running()) {
+            cli.terminate();
+            cli.wait();
+        }
+        server.waitForSubscription("interop.qore-request");
 
         # Qore sends request
         NatsConnection conn(url);
@@ -236,12 +240,8 @@ public class NatsInteropTest inherits QUnit::Test {
         assertEq("pong-from-cli", reply.data.toString());
 
         conn.close();
-        cli_cnt.waitForZero(10s);
-    }
-
-    private cliReplyHelper(string subject, string reply_body, Counter cnt) {
-        on_exit cnt.dec();
-        system(natsCmd(sprintf("reply %s '%s' --count=1 2>/dev/null", subject, reply_body)));
+        waitCli(cli);
+%endif
     }
 
     # ----------------------------------------------------------------
@@ -273,12 +273,14 @@ public class NatsInteropTest inherits QUnit::Test {
     # expected body via --raw
     # ----------------------------------------------------------------
     qoreHeadersCliSubTest() {
-        string output;
-        Counter cnt(1);
-
-        # Start CLI subscriber
-        background cliSubHelper("interop.qore-headers", \output, cnt);
-        usleep(500000);
+%ifndef NoProcess
+        # Start the CLI subscriber and wait until its subscription is active
+        Process cli = startCli(("sub", "interop.qore-headers", "--count=1", "--raw", "--timeout=10s"));
+        on_exit if (cli.running()) {
+            cli.terminate();
+            cli.wait();
+        }
+        server.waitForSubscription("interop.qore-headers");
 
         # Qore publishes with headers
         NatsConnection conn(url);
@@ -289,10 +291,10 @@ public class NatsInteropTest inherits QUnit::Test {
         conn.flush();
         conn.close();
 
-        cnt.waitForZero(10s);
         # --raw gives just the body; headers are part of the NATS protocol but
         # not shown in raw mode, so we verify the body arrived intact
-        assertEq("qore-header-msg", trim(output));
+        assertEq("qore-header-msg", trim(waitCli(cli)));
+%endif
     }
 
     # ----------------------------------------------------------------
@@ -342,11 +344,8 @@ public class NatsInteropTest inherits QUnit::Test {
             "storage": NATS_STORAGE_MEMORY,
         });
 
-        # CLI publishes to the stream subject
-        system(natsCmd(sprintf("pub %s 'js-from-cli'", subject)));
-
-        # Give the server a moment to persist
-        usleep(200000);
+        # CLI publishes to the stream subject; with --jetstream it returns when the stream has stored the message
+        assertEq(0, system(natsCmd(sprintf("pub %s 'js-from-cli' --jetstream", subject))));
 
         # Verify message count in stream
         hash<NatsStreamInfo> info = js.getStreamInfo(stream_name);

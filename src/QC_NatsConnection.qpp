@@ -78,6 +78,8 @@ NatsConnection::constructor(string url) [flags=NAMED_ARGS] {
     @throw NATS-CONNECTION-ERROR if the connection cannot be established
     @throw NATS-AUTH-ERROR if authentication fails
     @throw NATS-TLS-ERROR if TLS configuration fails
+    @throw PERMISSION-DENIED the options name a file (\c credentials, \c nkey_seed or a \c tls file) and the calling
+    code is restricted from the \c FILESYSTEM functional domain (see @ref natscallerpaths)
 
     @par Example:
     @code{.py}
@@ -157,14 +159,19 @@ nothing NatsConnection::publishMsg(string subject, *binary data, *hash<string, s
 }
 
 //! Sends a request and waits for a reply (request/reply pattern)
-/** @param subject the subject to send the request to
+/** The request is published once; the wait for its reply ends as soon as the thread is cancelled or its \c Program
+    is interrupted, and a reply that arrives after the request stopped waiting is dropped.
+
+    @param subject the subject to send the request to
     @param data optional binary payload
     @param timeout_ms timeout in milliseconds (default: 5000)
 
     @return a @ref NatsMsgInfo hash with the reply message
 
     @throw NATS-REQUEST-ERROR if the request fails
-    @throw NATS-TIMEOUT-ERROR if no reply is received within the timeout
+    @throw NATS-TIMEOUT-ERROR if no reply is received within the timeout, or if no responders are available
+    @throw THREAD-CANCELLED the thread was cancelled while waiting
+    @throw PROGRAM-INTERRUPTED the \c Program was interrupted while waiting
 
     @par Example:
     @code{.py}
@@ -261,7 +268,27 @@ nothing NatsConnection::drain() {
 }
 
 //! Closes the connection immediately
-/** @since %nats 1.0
+/** Closing the connection releases the microservices created on it (see @ref natsmicrorelease): their endpoints
+    receive no more requests, and the requests that are queued for them are dropped.  The call returns when the
+    request handlers in progress have returned and the handlers of the services are released, whether or not the
+    endpoints of a service had finished draining (a service is stopped by draining its endpoints, as when its
+    object is destroyed); this includes the services whose objects were destroyed before.
+
+    In a child process created with \c fork() after the connection was created, the connection belongs to the
+    parent: it is abandoned in the child without being closed (see @ref natsfork)
+
+    @note
+    - a request handler of a microservice, or code that the release of its handler runs, can close the connection
+      of its service: the call then returns without waiting, and the services are released when the handlers in
+      progress have returned
+    - a request handler that waits for the thread that closes the connection to do something after the close blocks
+      both: the close waits for the handler to return; so does a close by a thread that holds a lock that a running
+      request handler waits for (for example a \c Mutex, or the lock of a \c synchronized method or function)
+    - destroying the connection object closes the connection in the same way
+    - a @ref NatsMicroService of a closed connection can no longer be used: its methods raise \c NATS-MICRO-ERROR,
+      except @ref NatsMicroService::isStopped(), which returns \c True
+
+    @since %nats 1.0
 */
 nothing NatsConnection::close() {
     conn->close();
@@ -271,6 +298,11 @@ nothing NatsConnection::close() {
 /** @param timeout_ms timeout in milliseconds (default: 5000)
 
     @throw NATS-CONNECTION-ERROR if the flush fails or times out
+    @throw THREAD-CANCELLED the thread was cancelled while waiting
+    @throw PROGRAM-INTERRUPTED the \c Program was interrupted while waiting
+
+    @note The NATS C client offers no way to wake this wait, so it waits in slices of at most 500 ms: when the
+    thread is cancelled or its \c Program is interrupted while waiting, the call ends within about 500 ms
 
     @since %nats 1.0
 */
@@ -472,7 +504,9 @@ hash<NatsConnectionInfo> NatsConnection::getConnectionInfo() [flags=RET_VALUE_ON
 
     @return a new @ref NatsMicroService object
 
-    @throw NATS-MICRO-ERROR if the microservice cannot be created
+    @throw NATS-MICRO-ERROR if the microservice cannot be created, also when the connection is closed
+
+    @note The service is released when the connection is closed or destroyed (see @ref NatsConnection::close())
 
     @par Example:
     @code{.py}

@@ -29,8 +29,19 @@
 
 #include "nats-module.h"
 #include "NatsHelper.h"
+#include "QoreNatsMicroService.h"
+
+#include <atomic>
+#include <map>
+#include <memory>
+#include <string>
 
 //! Callback context for bridging nats.c callbacks to Qore closures
+/** cnats calls the callbacks on its asynchronous callback thread, which can still run a callback that was posted
+    before the connection was destroyed: the context is reference counted, with one reference for the connection
+    object and one for the closed callback, which is always registered and is the last callback that cnats posts for
+    a connection; the last reference releases the closures and deletes the context
+*/
 struct NatsCallbackContext {
     ResolvedCallReferenceNode* on_disconnect = nullptr;
     ResolvedCallReferenceNode* on_reconnect = nullptr;
@@ -39,6 +50,21 @@ struct NatsCallbackContext {
     ResolvedCallReferenceNode* on_lame_duck = nullptr;
     ResolvedCallReferenceNode* on_discovered_servers = nullptr;
     QoreProgram* pgm = nullptr;
+    //! The sandbox of the code that created the connection and registered the callbacks
+    /** cnats calls the callbacks on its own threads, which Qore did not start; each callback runs under this
+        sandbox, so it can never do more than the code that registered it
+    */
+    QoreSandboxCapture sandbox;
+    //! the references to the context; see the class description
+    std::atomic<int> refs{1};
+
+    //! Adds a reference to the context
+    DLLLOCAL void ref() {
+        refs.fetch_add(1);
+    }
+
+    //! Removes a reference; the last one releases the closures and deletes the context, on any thread
+    DLLLOCAL void release();
 
     DLLLOCAL void cleanup(ExceptionSink* xsink) {
         if (on_disconnect) { on_disconnect->deref(xsink); on_disconnect = nullptr; }
@@ -90,6 +116,10 @@ public:
     DLLLOCAL int drain(ExceptionSink* xsink);
 
     //! Close the connection
+    /** Releases the microservices created on the connection; waits until their request handlers in progress have
+        returned and their handlers are released, unless called by a request handler of a microservice or by the
+        release of its handlers (see NatsMicroServiceTracker)
+    */
     DLLLOCAL void close();
 
     //! Flush pending data
@@ -157,12 +187,71 @@ public:
     DLLLOCAL natsConnection* getConnection() const { return conn; }
 
 private:
+    //! the process that created the object; see NatsCreatorProcess
+    NatsCreatorProcess creator;
     natsConnection* conn = nullptr;
     natsOptions* opts = nullptr;
     NatsCallbackContext* cb_ctx = nullptr;
+    //! the microservices created on the connection, which closing or destroying it releases
+    std::shared_ptr<NatsMicroServiceTracker> services = std::make_shared<NatsMicroServiceTracker>();
+    //! makes the connections under the network sandbox of the creating code, if a sandbox governs it
+    /** destroyed after the C client connection, whose reconnect thread uses it
+    */
+    std::unique_ptr<NatsSandboxDialer> dialer;
+    //! the connect timeout option, for the dialer (0 = the default)
+    int64 connect_timeout_ms = 0;
+    //! the IP resolution order option, for the dialer (0 = any)
+    int ip_resolution_order = 0;
+    //! the no_randomize option, for the dialer
+    bool no_randomize = false;
+
+    //! The replies to the requests of the connection, shared with the callback of the reply subscription
+    struct ReplyMux {
+        QoreThreadLock m;
+        //! broadcast when a reply arrives
+        QoreCondition cond;
+        //! the reply subject prefix: "<inbox>."
+        std::string prefix;
+        //! the reply of each waiting request by its reply subject token; nullptr until the reply arrives
+        std::map<std::string, natsMsg*> replies;
+
+        DLLLOCAL ~ReplyMux() {
+            for (auto& i : replies) {
+                if (i.second) {
+                    natsMsg_Destroy(i.second);
+                }
+            }
+        }
+    };
+    //! the replies of the requests; created with the reply subscription by the first request
+    std::shared_ptr<ReplyMux> reply_mux;
+    //! the subscription that receives the replies of all requests (<inbox>.*)
+    natsSubscription* reply_sub = nullptr;
+    //! serializes the creation of the reply subscription
+    QoreThreadLock reply_init_lock;
+    //! the counter for the reply subject tokens
+    std::atomic<int64> reply_counter{0};
+
+    //! Returns the replies of the requests, creating the reply subscription with the first request
+    DLLLOCAL std::shared_ptr<ReplyMux> getReplyMux(ExceptionSink* xsink);
+
+    //! Delivers a reply to the request waiting for it; called on a cnats delivery thread
+    static void replyHandler(natsConnection* nc, natsSubscription* sub, natsMsg* msg, void* closure);
+
+    //! Releases the reply callback's reference to the replies when the reply subscription is complete
+    static void replyComplete(void* closure);
+
+    //! Closes the connection and releases its microservices; see close()
+    DLLLOCAL void closeIntern();
 
     //! Configure options from a hash
     DLLLOCAL int configureOptions(const QoreHashNode* options, ExceptionSink* xsink);
+
+    //! Installs the sandbox dialer if a sandbox governs the creating code; see NatsSandboxDialer
+    DLLLOCAL int setupDialer(ExceptionSink* xsink);
+
+    //! Connects to the server, reporting an exception that the dialer raised for the first connection
+    DLLLOCAL void connect(const char* url, ExceptionSink* xsink);
 
     //! Setup callbacks from options hash
     DLLLOCAL int setupCallbacks(const QoreHashNode* options, QoreProgram* pgm,
@@ -177,8 +266,8 @@ private:
     static void lameDuckHandler(natsConnection* nc, void* closure);
     static void discoveredServersHandler(natsConnection* nc, void* closure);
 
-    //! Helper to execute a callback from a C thread
-    static void execCallback(ResolvedCallReferenceNode* cb, QoreProgram* pgm,
+    //! Helper to execute a callback from a C thread under the sandbox of the code that registered it
+    static void execCallback(const NatsCallbackContext* ctx, ResolvedCallReferenceNode* cb,
         QoreListNode* args = nullptr);
 
     // non-copyable

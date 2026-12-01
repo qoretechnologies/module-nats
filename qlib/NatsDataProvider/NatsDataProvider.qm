@@ -22,6 +22,7 @@
     DEALINGS IN THE SOFTWARE.
 */
 
+%requires qore >= 3.0
 %modern
 %allow-weak-references
 
@@ -67,7 +68,7 @@ module NatsDataProvider {
             "app": NatsDataProvider::AppName,
             "path": "/publish",
             "action": "publish",
-            "display_name": "Publish Message",
+            "display_name": "Publish message",
             "short_desc": "Publish a fire-and-forget message to a NATS subject",
             "desc": "Publishes a message to the specified NATS subject using the "
                 "fire-and-forget pattern.\n\n"
@@ -92,7 +93,7 @@ module NatsDataProvider {
             "app": NatsDataProvider::AppName,
             "path": "/request",
             "action": "request",
-            "display_name": "Request/Reply",
+            "display_name": "Request/reply",
             "short_desc": "Send a synchronous request and wait for a reply",
             "desc": "Sends a synchronous request to a NATS subject and waits for a "
                 "reply.\n\n"
@@ -117,7 +118,7 @@ module NatsDataProvider {
             "app": NatsDataProvider::AppName,
             "path": "/subscribe",
             "action": "subscribe",
-            "display_name": "Subscribe to Messages",
+            "display_name": "Subscribe to messages",
             "short_desc": "Subscribe to real-time messages on a NATS subject",
             "desc": "Subscribes to messages on a NATS subject with observable event-based "
                 "delivery.\n\n"
@@ -141,7 +142,7 @@ module NatsDataProvider {
             "app": NatsDataProvider::AppName,
             "path": "/queue-subscribe",
             "action": "queue-subscribe",
-            "display_name": "Queue Subscribe",
+            "display_name": "Queue subscribe",
             "short_desc": "Queue subscribe for load-balanced message delivery",
             "desc": "Subscribes to messages on a NATS subject with a queue group for "
                 "load-balanced delivery.\n\n"
@@ -160,6 +161,10 @@ module NatsDataProvider {
             "output_type": NatsMessageDataType,
         });
     };
+    # THREAD_CONTROL: the module starts its own background tasks
+    # PROCESS_CONTROL: its init registers connection scheme and data provider factory (process-wide registrations)
+    # (a Program restricted like a Qorus interface can load the module only when it declares them; Qore #5803)
+    domains = "THREAD_CONTROL,PROCESS_CONTROL";
 }
 
 /** @mainpage NatsDataProvider Module
@@ -180,6 +185,9 @@ module NatsDataProvider {
     - <b>Subscribe</b>: observable event-based message delivery
     - <b>Queue Subscribe</b>: load-balanced message delivery across consumers
 
+    @par Connection options
+    Connection option labels and descriptions are localized in all twelve standard locales.
+
     @subsection natsdataprovider_hierarchy Provider Hierarchy
 
     @verbatim
@@ -196,9 +204,14 @@ module NatsDataProvider {
     - \c nats://host:port — plaintext NATS
     - \c natss://host:port — TLS-encrypted NATS
 
-    @section natsdataprovider_relnotes Release Notes
+    @anchor natsdataprovider_relnotes
 
-    @subsection natsdataprovider_v1_0 NatsDataProvider v1.0
+    @subpage natsdataproviderreleasenotes
+*/
+
+/** @page natsdataproviderreleasenotes NatsDataProvider Release Notes
+
+    @section natsdataprovider_v1_0 NatsDataProvider Module Version 1.0
     - initial release
 */
 

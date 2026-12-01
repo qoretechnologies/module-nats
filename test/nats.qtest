@@ -30,6 +30,7 @@
 
 %requires QUnit
 %requires nats
+%requires ./NatsTestServer.qm
 %requires NatsUtil
 
 %exec-class NatsTest
@@ -38,11 +39,15 @@ public class NatsTest inherits QUnit::Test {
     private {
         int port;
         string url;
-        *int nats_pid;
-        string pid_file;
+        *NatsTestServer server;
     }
 
     constructor() : QUnit::Test("NatsTest", "1.0") {
+        if (!NatsTestServer::available()) {
+            addTestCase("process module dependency", sub () { testSkip("process module not available"); });
+            set_return_value(main());
+            return;
+        }
         # Connection tests
         addTestCase("connection test", \connectionTest());
         addTestCase("named arguments test", \namedArgumentTest());
@@ -61,6 +66,10 @@ public class NatsTest inherits QUnit::Test {
         # Request/reply tests
         addTestCase("request reply test", \requestReplyTest());
         addTestCase("request timeout test", \requestTimeoutTest());
+        addTestCase("a request is published once", \requestPublishedOnceTest());
+        addTestCase("a late reply is not taken by the next request", \requestLateReplyTest());
+        addTestCase("a cancelled thread ends a request", \requestCancelTest());
+        addTestCase("an interrupted Program ends a request", \requestInterruptTest());
 
         # Queue group tests
         addTestCase("queue group test", \queueGroupTest());
@@ -96,6 +105,7 @@ public class NatsTest inherits QUnit::Test {
 
         # Connection callback tests
         addTestCase("connection closed callback test", \closedCallbackTest());
+        addTestCase("connection closed callback of a destroyed connection test", \closedCallbackDestroyedTest());
 
         # Negative tests
         addTestCase("publish on closed connection test", \publishClosedTest());
@@ -106,44 +116,17 @@ public class NatsTest inherits QUnit::Test {
     }
 
     private startServer(*list<string> extra_args) {
-        port = 10000 + (rand() % 50000);
-        pid_file = sprintf("/tmp/nats-test-%d.pid", port);
-        list<string> args = ("nats-server", "-p", string(port), "-a", "127.0.0.1",
-            "--pid", pid_file);
-        if (extra_args) {
-            args += extra_args;
+        if (!NatsTestServer::available()) {
+            return;
         }
-        string cmd = foldl $1 + " " + $2, args;
-        cmd += " &";
-        system(cmd);
-        # Wait for pid file
-        for (int i = 0; i < 50; ++i) {
-            if (is_file(pid_file)) {
-                nats_pid = trim(ReadOnlyFile::readTextFile(pid_file)).toInt();
-                break;
-            }
-            usleep(100000);
-        }
-        if (!nats_pid) {
-            throw "NATS-TEST-ERROR", sprintf("nats-server failed to start on port %d", port);
-        }
-        url = sprintf("nats://127.0.0.1:%d", port);
+        server = new NatsTestServer(extra_args);
+        port = server.port;
+        url = server.url;
     }
 
     private stopServer() {
-        if (nats_pid) {
-            kill(nats_pid, SIGTERM);
-            # Wait for process to exit
-            for (int i = 0; i < 50; ++i) {
-                if (!is_file(sprintf("/proc/%d/status", nats_pid))) {
-                    break;
-                }
-                usleep(100000);
-            }
-            nats_pid = NOTHING;
-        }
-        if (is_file(pid_file)) {
-            unlink(pid_file);
+        if (server) {
+            server.stop();
         }
     }
 
@@ -369,9 +352,8 @@ public class NatsTest inherits QUnit::Test {
         Counter cnt(1);
         background requestResponder(nsub, cnt);
 
-        # Give the background thread a moment to start receiving
-        usleep(100000);
-
+        # the subscription is on the same connection, so the server has it before the request; the responder
+        # receives the request whenever it starts waiting
         hash<NatsMsgInfo> reply = conn.request("test.echo", binary("ping"), 5s);
         assertEq(True, exists reply);
         assertEq(binary("pong"), reply.data);
@@ -402,6 +384,114 @@ public class NatsTest inherits QUnit::Test {
         });
 
         conn.close();
+    }
+
+    #! a request that waits for its reply is not published again
+    requestPublishedOnceTest() {
+        NatsConnection conn(url);
+        on_exit conn.close();
+        # a responder that never replies
+        NatsSubscription requests = conn.subscribe("test.once");
+        conn.flush();
+
+        assertThrows("NATS-TIMEOUT-ERROR", \conn.request(), ("test.once", binary("once"), 2s));
+        int count;
+        while (requests.nextMsg(0)) {
+            ++count;
+        }
+        assertEq(1, count, "the request is published once");
+    }
+
+    #! a reply that arrives after its request timed out is dropped
+    requestLateReplyTest() {
+        NatsConnection conn(url);
+        on_exit conn.close();
+        NatsSubscription requests = conn.subscribe("test.late");
+        conn.flush();
+
+        assertThrows("NATS-TIMEOUT-ERROR", \conn.request(), ("test.late", binary("first"), 500ms));
+        *hash<NatsMsgInfo> first = requests.nextMsg(5s);
+        assertEq(binary("first"), first.data);
+        # the late reply to the first request
+        conn.publish(first.reply, binary("late"));
+        conn.flush();
+
+        Queue results();
+        background sub () {
+            try {
+                results.push(conn.request("test.late", binary("second"), 10s));
+            } catch (hash<ExceptionInfo> ex) {
+                results.push(ex);
+            }
+        }();
+        *hash<NatsMsgInfo> second = requests.nextMsg(5s);
+        assertEq(binary("second"), second.data);
+        conn.publish(second.reply, binary("reply to second"));
+        auto rv = results.get();
+        assertEq(binary("reply to second"), rv.data, "the second request gets its own reply");
+    }
+
+    #! runs a request to a responder that never replies in a thread and cancels it
+    requestCancelTest() {
+        NatsConnection conn(url);
+        on_exit conn.close();
+        NatsSubscription requests = conn.subscribe("test.cancel");
+        conn.flush();
+
+        Queue done();
+        int tid = background sub () {
+            hash<auto> rv;
+            try {
+                conn.request("test.cancel", binary("cancel"), 30s);
+                rv.err = "NONE";
+            } catch (hash<ExceptionInfo> ex) {
+                rv.err = ex.err;
+                rv.desc = ex.desc;
+            }
+            rv.end = clock_get_monotonic_us();
+            done.push(rv);
+        }();
+        # the request is waiting for its reply once the responder has it
+        assertTrue(exists requests.nextMsg(10s), "the request is published");
+        int start = clock_get_monotonic_us();
+        cancel_thread(tid, "nats cancel test");
+        hash<auto> rv = done.get();
+        assertEq("THREAD-CANCELLED", rv.err, rv.desc);
+        assertLt(2000000, rv.end - start, "the cancellation ends the request at once");
+    }
+
+    requestInterruptTest() {
+        NatsConnection conn(url);
+        on_exit conn.close();
+        NatsSubscription requests = conn.subscribe("test.interrupt");
+        conn.flush();
+
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.loadModule("nats");
+        p.parse("sub run(string url) { NatsConnection conn(url); on_exit conn.close(); "
+            "conn.request(\"test.interrupt\", binary(\"interrupt\"), 30s); }", "nats-interrupt");
+        Queue done();
+        background sub () {
+            hash<auto> rv;
+            try {
+                p.callFunction("run", url);
+                rv.err = "NONE";
+            } catch (hash<ExceptionInfo> ex) {
+                rv.err = ex.err;
+                rv.desc = ex.desc;
+            }
+            rv.end = clock_get_monotonic_us();
+            done.push(rv);
+        }();
+        assertTrue(exists requests.nextMsg(10s), "the request is published");
+        int start = clock_get_monotonic_us();
+        sm.requestInterrupt();
+        hash<auto> rv = done.get();
+        assertEq("PROGRAM-INTERRUPTED", rv.err, rv.desc);
+        assertLt(2000000, rv.end - start, "the interrupt ends the request at once");
     }
 
     # --- Queue group tests ---
@@ -750,24 +840,47 @@ public class NatsTest inherits QUnit::Test {
     # --- Connection callback tests ---
 
     closedCallbackTest() {
-        Sequence seq();
+        # the counter is decremented on the first call of the callback
+        Sequence calls();
+        Counter closed(1);
 
         NatsConnection conn(cast<hash<NatsConnectionOptions>>({
             "url": url,
-            "on_closed": sub () { seq.next(); },
+            "on_closed": sub () {
+                if (!calls.next()) {
+                    closed.dec();
+                }
+            },
         }));
         assertTrue(conn.isConnected());
 
         # Close triggers on_closed callback from nats.c thread
         conn.close();
 
-        # Give the callback thread time to run
-        int count = 0;
-        while (seq.getCurrent() == 0 && count < 50) {
-            usleep(100000);  # 100ms
-            ++count;
-        }
-        assertTrue(seq.getCurrent() > 0);
+        # the wait ends when the callback has run
+        assertEq(0, closed.waitForZero(10s));
+    }
+
+    # the closed callback runs on the C client's callback thread after the connection object is gone: when the
+    # object is destroyed right after close(), and when it is destroyed without close()
+    closedCallbackDestroyedTest() {
+        Queue closed();
+        code connect = NatsConnection sub (string label) {
+            return new NatsConnection(cast<hash<NatsConnectionOptions>>({
+                "url": url,
+                "on_closed": sub () { closed.push(label); },
+            }));
+        };
+
+        NatsConnection conn = connect("close");
+        conn.close();
+        delete conn;
+        # the timeout is a guard against a hang, never an expected time
+        assertEq("close", closed.get(60s));
+
+        conn = connect("destroy");
+        delete conn;
+        assertEq("destroy", closed.get(60s));
     }
 
     # --- Negative tests ---

@@ -1,0 +1,611 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+/*
+    Copyright (C) 2026 Qore Technologies, s.r.o., all rights reserved
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+    Closing or destroying a NATS connection releases the microservices created on it (qore#7877); run it under
+    valgrind to check that no service, endpoint subscription or handler is lost
+*/
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires QUnit
+%requires FsUtil
+%requires nats
+%requires ./NatsTestServer.qm
+
+%exec-class MicroServiceReleaseTest
+
+#! Reports its destruction, which happens when the handler closure that holds it is released
+class ReleaseMarker {
+    private {
+        Queue released;
+    }
+
+    constructor(Queue released) {
+        self.released = released;
+    }
+
+    destructor() {
+        released.push(True);
+    }
+
+    touch() {
+    }
+}
+
+public class MicroServiceReleaseTest inherits QUnit::Test {
+    private {
+        string url;
+        *NatsTestServer server;
+        #! the servers that the test started, which a test that cannot end normally stops (see failHungClose())
+        static list<NatsTestServer> servers = ();
+    }
+
+    const ReleasedError = "the microservice was released when its connection was closed";
+
+    constructor() : QUnit::Test("MicroServiceReleaseTest", "1.0") {
+        if (!NatsTestServer::available()) {
+            addTestCase("process module dependency", sub () { testSkip("process module not available"); });
+            set_return_value(main());
+            return;
+        }
+        addTestCase("close at once after creating a service", \closeAtOnceTest());
+        addTestCase("close while a request is in flight", \closeInFlightTest());
+        addTestCase("destroy the connection without closing it", \destroyConnectionTest());
+        addTestCase("a refused service is released", \refusedServiceTest());
+        addTestCase("a service deleted before the close", \deletedBeforeCloseTest());
+        addTestCase("concurrent close from two threads", \concurrentCloseTest());
+        addTestCase("close from a request handler", \closeFromHandlerTest());
+        addTestCase("reuse after close", \reuseAfterCloseTest());
+        addTestCase("a service whose connection the client closed", \clientClosedTest());
+        addTestCase("a service deleted after the client closed its connection", \clientClosedDeletedTest());
+        addTestCase("the client closes the connection while the service is created", \closedWhileCreatedTest());
+        addTestCase("a stopped service is released by the close", \stopThenCloseTest());
+        addTestCase("a group endpoint is released by the close", \groupEndpointTest());
+        addTestCase("a service deleted after a drain", \drainThenDeleteTest());
+        addTestCase("the client closes the connection while an endpoint is subscribed",
+            \closedWhileSubscribedTest());
+        addTestCase("an object freed after the collector thread ended", \lateGarbageTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        server = startServer();
+        url = server.url;
+    }
+
+    globalTearDown() {
+        if (server) {
+            stopServer(server);
+        }
+    }
+
+    #! Calls a debug builtin of the module; returns False (after skipping the test) if the build does not have it
+    private bool callDebug(string name, *softlist<auto> args) {
+        try {
+            call_function_args("Qore::Nats::" + name, args);
+            return True;
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "NO-FUNCTION") {
+                testSkip("the test needs a debug build of the module");
+                return False;
+            }
+            if (ex.err == "NATS-DEBUG-ERROR") {
+                testSkip(sprintf("the test needs the module's patched NATS C client: %s", ex.desc));
+                return False;
+            }
+            rethrow;
+        }
+    }
+
+    #! The time limit of a wait for an event, which only keeps a regression from hanging the test
+    /** A regression can take up to two limits (60 s) to fail: a handler's wait and then a close's wait, which is within
+        the 300 s limit of the test runner
+    */
+    const EventTimeout = 30s;
+
+    #! Returns the next value of the queue, or throws TEST-TIMEOUT if none arrives within the time limit
+    /** @param close_wait the event is the return of a close of a connection: one that does not return ends the
+        process (see failHungClose())
+    */
+    private static auto getEvent(Queue q, string what, *bool close_wait) {
+        try {
+            return q.get(EventTimeout);
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "QUEUE-TIMEOUT") {
+                if (close_wait) {
+                    failHungClose(what);
+                }
+                throw "TEST-TIMEOUT", sprintf("%s: nothing within %y", what, EventTimeout);
+            }
+            rethrow;
+        }
+    }
+
+    #! Ends the process: a close of a connection that hangs cannot be ended, and would keep the process from ending
+    private static failHungClose(string what) {
+        stderr.printf("FAILURE: %s: NatsConnection::close() did not return within %y; the process is ended, as the "
+            "close cannot be ended\n", what, EventTimeout);
+        # exit() ends the process at once: the servers are stopped first
+        foreach NatsTestServer s in (servers) {
+            # the process is ended whatever happens here
+            try {
+                stderr.printf("stopping nats-server PID %d\n", s.pid());
+                s.stop();
+            } catch (hash<ExceptionInfo> ex) {
+                stderr.printf("cannot stop a nats-server: %s: %s\n", ex.err, ex.desc);
+            }
+        }
+        stderr.sync();
+        exit(1);
+    }
+
+    #! Starts a server, which a test that cannot end normally stops until stopServer() stops it
+    private static NatsTestServer startServer() {
+        NatsTestServer s();
+        servers += s;
+        return s;
+    }
+
+    #! Stops a server that startServer() started
+    private static stopServer(NatsTestServer s) {
+        s.stop();
+        int i = 0;
+        foreach NatsTestServer started in (servers) {
+            if (started == s) {
+                splice servers, i, 1;
+                break;
+            }
+            ++i;
+        }
+    }
+
+    #! Disarms the endpoint subscription hook; a close of the hook's thread that does not return ends the process
+    private static disarmEndpointHook(string what) {
+        try {
+            call_function("Qore::Nats::dbg_micro_endpoint_subscribed_hook");
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "NATS-DEBUG-ERROR" && ex.desc =~ /did not end/) {
+                failHungClose(what);
+            }
+            rethrow;
+        }
+    }
+
+    #! Closes the connection in another thread and checks that the close returns within the time limit
+    /** A close that does not return ends the process (see failHungClose())
+    */
+    private static closeReturns(NatsConnection conn, string what) {
+        Queue closed();
+        background sub () {
+            conn.close();
+            closed.push(True);
+        }();
+        try {
+            closed.get(EventTimeout);
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "QUEUE-TIMEOUT") {
+                failHungClose(what);
+            }
+            rethrow;
+        }
+    }
+
+    #! Returns a handler whose closure holds a marker that reports the release of the handler
+    private static code makeHandler(Queue released, *code body) {
+        ReleaseMarker mark(released);
+        return *data sub (hash<auto> req) {
+            mark.touch();
+            if (body) {
+                body(req);
+            }
+            return req.data;
+        };
+    }
+
+    #! Creates a service with one endpoint whose handler reports its release
+    private NatsMicroService createService(NatsConnection conn, string name, string subject, Queue released,
+            *code body) {
+        return conn.createMicroService(cast<hash<NatsMicroServiceConfig>>({
+            "name": name,
+            "version": "1.0.0",
+            "endpoint": cast<hash<NatsMicroEndpointConfig>>({
+                "name": "e",
+                "subject": subject,
+                "handler": MicroServiceReleaseTest::makeHandler(released, body),
+            }),
+        }));
+    }
+
+    #! Creates a service without endpoints
+    private static NatsMicroService createBareService(NatsConnection conn, string name) {
+        return conn.createMicroService(cast<hash<NatsMicroServiceConfig>>({
+            "name": name,
+            "version": "1.0.0",
+        }));
+    }
+
+    #! Checks that the service of a closed connection can no longer be used
+    private checkReleased(NatsMicroService svc) {
+        assertTrue(svc.isStopped(), "a released service is stopped");
+        assertThrows("NATS-MICRO-ERROR", ReleasedError, \svc.getInfo());
+        assertThrows("NATS-MICRO-ERROR", ReleasedError, \svc.getStats());
+        assertThrows("NATS-MICRO-ERROR", ReleasedError, \svc.stop());
+        assertThrows("NATS-MICRO-ERROR", ReleasedError, \svc.addGroup(), "grp");
+        assertThrows("NATS-MICRO-ERROR", ReleasedError, \svc.addEndpoint(),
+            cast<hash<NatsMicroEndpointConfig>>({
+                "name": "late",
+                "handler": *data sub (hash<auto> req) { return req.data; },
+            }));
+    }
+
+    #! the issue's reproduction: the service is released by the close, before its endpoints are complete
+    closeAtOnceTest() {
+        Queue released();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_ok", "rel.at-once", released);
+        assertEq(0, released.size(), "the handler is in use while the service runs");
+        conn.close();
+        # the close returns after the handlers of the service are released
+        assertEq(1, released.size(), "the handler is released when the close returns");
+        checkReleased(svc);
+    }
+
+    #! the close waits for the request that a handler handles, then releases the service
+    closeInFlightTest() {
+        Queue released();
+        Queue started();
+        Queue go();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_in_flight", "rel.in-flight", released,
+            sub (hash<auto> req) {
+                started.push(True);
+                MicroServiceReleaseTest::getEvent(go, "the handler is released");
+            });
+        conn.flush();
+
+        NatsConnection client(url);
+        on_exit client.close();
+        client.publish("rel.in-flight", binary("first"));
+        assertTrue(getEvent(started, "the request is handled"));
+
+        # a debug build tells when the close waits for the done handlers
+        Queue waiting();
+        bool hooked;
+        try {
+            call_function("Qore::Nats::dbg_micro_close_wait_hook", sub (bool waits) { waiting.push(waits); });
+            hooked = True;
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err != "NO-FUNCTION") {
+                rethrow;
+            }
+        }
+        on_exit if (hooked) {
+            call_function("Qore::Nats::dbg_micro_close_wait_hook");
+        }
+
+        Queue closed();
+        background sub () {
+            conn.close();
+            closed.push(True);
+        }();
+        if (hooked) {
+            # the close waits for the done handler of the service, which runs after the handler returns
+            assertTrue(getEvent(waiting, "the close waits"), "the close waits for the done handler");
+            assertEq(0, closed.size(), "the close is blocked while the handler runs");
+        }
+        # the handler is still running, so its context cannot have been released
+        assertEq(0, released.size(), "the handler is not released while it runs");
+        go.push(True);
+        assertTrue(getEvent(closed, "the close returns", True), "the close returns once the handler has returned");
+        assertEq(1, released.size(), "the handler is released when the close returns");
+        checkReleased(svc);
+    }
+
+    #! destroying the connection releases its services like a close
+    destroyConnectionTest() {
+        Queue released();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_destroyed", "rel.destroyed", released);
+        delete conn;
+        assertEq(1, released.size(), "the handler is released when the connection is destroyed");
+        checkReleased(svc);
+    }
+
+    #! a service that cnats refuses after subscribing its monitoring endpoints is released by the close
+    refusedServiceTest() {
+        Queue released();
+        NatsConnection conn(url);
+        assertThrows("NATS-MICRO-ERROR", "refused bad", sub () {
+            createService(conn, "svc_bad", "refused bad", released);
+        });
+        # the default endpoint was not added, so its handler is not used
+        assertEq(1, released.size(), "the handler of a refused endpoint is released at once");
+
+        # the connection remains usable for services
+        Queue ok_released();
+        NatsMicroService svc = createService(conn, "svc_bad", "rel.refused-ok", ok_released);
+        # the server has the service's subscriptions before the request is sent
+        conn.flush();
+        NatsConnection client(url);
+        on_exit client.close();
+        assertEq(binary("ping"), client.request("rel.refused-ok", binary("ping"), 10s).data);
+
+        # the refused service's monitoring endpoints drain; the close waits for them
+        conn.close();
+        assertEq(1, ok_released.size(), "the handler is released when the close returns");
+        checkReleased(svc);
+    }
+
+    #! a service deleted while the connection is open drains; the close waits for the drain
+    deletedBeforeCloseTest() {
+        Queue released();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_deleted", "rel.deleted", released);
+        delete svc;
+        conn.close();
+        assertEq(1, released.size(), "the handler is released when the close returns");
+    }
+
+    #! two threads close the connection while a handler runs: both return once its service is released
+    concurrentCloseTest() {
+        Queue released();
+        Queue started();
+        Queue go();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_concurrent", "rel.concurrent", released,
+            sub (hash<auto> req) {
+                started.push(True);
+                MicroServiceReleaseTest::getEvent(go, "the handler is released");
+            });
+        conn.flush();
+
+        NatsConnection client(url);
+        on_exit client.close();
+        client.publish("rel.concurrent", binary("first"));
+        assertTrue(getEvent(started, "the request is handled"));
+
+        Queue closed();
+        code closer = sub () {
+            conn.close();
+            closed.push(released.size());
+        };
+        background closer();
+        background closer();
+        assertEq(0, released.size(), "the handler is not released while it runs");
+        go.push(True);
+        assertEq(1, getEvent(closed, "the first close returns", True),
+            "the first close returns once the handler is released");
+        assertEq(1, getEvent(closed, "the second close returns", True),
+            "the second close returns once the handler is released");
+        checkReleased(svc);
+    }
+
+    #! a request handler can close the connection of its service; the service is released when it returns
+    closeFromHandlerTest() {
+        Queue released();
+        Queue closed();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_self_close", "rel.self-close", released,
+            sub (hash<auto> req) {
+                # the close cannot wait for this handler, which runs it
+                conn.close();
+                closed.push(True);
+            });
+        conn.flush();
+
+        NatsConnection client(url);
+        on_exit client.close();
+        client.publish("rel.self-close", binary("first"));
+        assertTrue(getEvent(closed, "the close in the handler returns", True), "the close in the handler returns");
+        # the handler's context is released when the handler has returned
+        assertTrue(getEvent(released, "the handler is released after it returns"));
+        checkReleased(svc);
+    }
+
+    #! a closed connection and its services raise the documented errors
+    reuseAfterCloseTest() {
+        Queue released();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_reuse", "rel.reuse", released);
+        NatsMicroGroup grp = svc.addGroup("grp");
+        conn.close();
+        assertEq(1, released.size(), "the handler is released when the close returns");
+        checkReleased(svc);
+        # the group belongs to the released service
+        assertThrows("NATS-MICRO-ERROR", ReleasedError, \grp.addGroup(), "sub");
+        assertThrows("NATS-MICRO-ERROR", ReleasedError, \grp.addEndpoint(),
+            cast<hash<NatsMicroEndpointConfig>>({
+                "name": "late",
+                "handler": *data sub (hash<auto> req) { return req.data; },
+            }));
+        # no service can be created on the closed connection
+        assertThrows("NATS-MICRO-ERROR", "closed", sub () {
+            createService(conn, "svc_after_close", "rel.after-close", new Queue());
+        });
+        assertThrows("NATS-PUBLISH-ERROR", "Connection Closed", \conn.publish(), ("rel.reuse", binary("x")));
+        # a second close does nothing
+        conn.close();
+    }
+
+    #! Connects to a server of its own, which the test stops, without reconnecting; the queue gets the close
+    private NatsConnection connectOnce(NatsTestServer own, Queue closed) {
+        return new NatsConnection(cast<hash<NatsConnectionOptions>>({
+            "url": own.url,
+            "allow_reconnect": False,
+            "on_closed": sub () { closed.push(True); },
+        }));
+    }
+
+    #! the client closes the connection when its server is gone, which stops the service; the close releases it
+    clientClosedTest() {
+        NatsTestServer own = startServer();
+        on_exit stopServer(own);
+        Queue closed();
+        Queue released();
+        NatsConnection conn = connectOnce(own, closed);
+        NatsMicroService svc = createService(conn, "svc_client_closed", "rel.client-closed", released);
+        conn.flush();
+        stopServer(own);
+        # the client closed the connection: the subscriptions of the service are closed
+        assertTrue(getEvent(closed, "the client closes the connection"));
+        closeReturns(conn, "the close returns");
+        assertEq(1, released.size(), "the handler is released when the close returns");
+        checkReleased(svc);
+        delete conn;
+        delete svc;
+    }
+
+    #! a service deleted after the client closed its connection cannot drain; the close releases it
+    clientClosedDeletedTest() {
+        NatsTestServer own = startServer();
+        on_exit stopServer(own);
+        Queue closed();
+        Queue released();
+        NatsConnection conn = connectOnce(own, closed);
+        NatsMicroService svc = createService(conn, "svc_client_deleted", "rel.client-deleted", released);
+        conn.flush();
+        stopServer(own);
+        assertTrue(getEvent(closed, "the client closes the connection"));
+        delete svc;
+        closeReturns(conn, "the close returns");
+        assertEq(1, released.size(), "the handler is released when the close returns");
+    }
+
+    #! the done handler runs before the service is set up, as when the client closes the connection at that moment
+    closedWhileCreatedTest() {
+        NatsConnection conn(url);
+        if (!callDebug("dbg_micro_close_after_create", True)) {
+            return;
+        }
+        on_exit call_function("Qore::Nats::dbg_micro_close_after_create", False);
+        NatsMicroService svc = createBareService(conn, "svc_closed_created");
+        closeReturns(conn, "the close does not wait for a done handler that has run");
+        checkReleased(svc);
+    }
+
+    #! a stopped service is released by the close
+    stopThenCloseTest() {
+        Queue released();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_stopped", "rel.stopped", released);
+        svc.stop();
+        assertTrue(svc.isStopped());
+        conn.close();
+        assertEq(1, released.size(), "the handler is released when the close returns");
+        checkReleased(svc);
+    }
+
+    #! the handler of an endpoint of a group is released by the close
+    groupEndpointTest() {
+        Queue released();
+        NatsConnection conn(url);
+        NatsMicroService svc = createService(conn, "svc_group", "rel.group-default", released);
+        NatsMicroGroup grp = svc.addGroup("rel");
+        grp.addEndpoint(cast<hash<NatsMicroEndpointConfig>>({
+            "name": "grouped",
+            "subject": "group-ep",
+            "handler": MicroServiceReleaseTest::makeHandler(released),
+        }));
+        conn.flush();
+        NatsConnection client(url);
+        on_exit client.close();
+        assertEq(binary("x"), client.request("rel.group-ep", binary("x"), 10s).data);
+        conn.close();
+        assertEq(2, released.size(), "both handlers are released when the close returns");
+        checkReleased(svc);
+    }
+
+    #! a service deleted while its connection drains cannot drain itself; the close releases it
+    drainThenDeleteTest() {
+        Queue released();
+        Queue closed();
+        NatsConnection conn(cast<hash<NatsConnectionOptions>>({
+            "url": url,
+            "on_closed": sub () { closed.push(True); },
+        }));
+        NatsMicroService svc = createService(conn, "svc_drained", "rel.drained", released);
+        conn.drain();
+        # the drain of the connection drains the service's endpoints
+        delete svc;
+        # the client closes the connection when the drain is complete
+        assertTrue(getEvent(closed, "the drain closes the connection"));
+        closeReturns(conn, "the close returns");
+        assertEq(1, released.size(), "the handler is released when the close returns");
+    }
+
+    #! the client closes the connection while an endpoint is subscribed: the patched client keeps the subscription
+    #! from being closed before its completion handler is set, so the endpoint completes and the close returns
+    closedWhileSubscribedTest() {
+        Queue released();
+        NatsConnection conn(url);
+        NatsMicroService svc = createBareService(conn, "svc_subscribed");
+        if (!callDebug("dbg_micro_endpoint_subscribed_hook", "rel.subscribed")) {
+            return;
+        }
+        on_exit disarmEndpointHook("the hook's closing thread ends");
+        svc.addEndpoint(cast<hash<NatsMicroEndpointConfig>>({
+            "name": "subscribed",
+            "subject": "rel.subscribed",
+            "handler": MicroServiceReleaseTest::makeHandler(released),
+        }));
+        # the hook's closing thread is joined: it closed the connection, after the completion handler was set if
+        # the client has the fix; the unpatched client closed the subscription first, and the close then hung
+        disarmEndpointHook("the hook's closing thread ends");
+        closeReturns(conn, "the close returns");
+        assertEq(1, released.size(), "the handler is released when the close returns");
+        checkReleased(svc);
+    }
+
+    #! a C client thread gives an object to the garbage collector after the collector thread ended, when the library
+    #! is closed at exit: a child process reports whether the client freed it, which only the patched client does
+    lateGarbageTest() {
+        TmpFile script(NOTHING, ".q");
+        script.file.write(sprintf("%%prepend-module-path \"%s\"\n", dirname(get_module_hash().nats.filename))
+            + "%modern\n%requires nats\n"
+            "try {\n"
+            "    printf(\"armed: %y\\n\", call_function(\"Qore::Nats::dbg_gc_free_after_collector_exit\"));\n"
+            "} catch (hash<ExceptionInfo> ex) {\n"
+            "    printf(\"skip: %s: %s\\n\", ex.err, ex.desc);\n"
+            "}\n");
+        script.file.close();
+        string output = backquote(sprintf("%s --enable-debug %s 2>&1", shellQuote(QORE_ARGV[0]),
+            shellQuote(script.path)));
+        # only a release build of the module, or one with an unpatched client, skips; any other error fails
+        *list<*string> skip = regex_extract(output, "skip: (NO-FUNCTION: [^\n]*|NATS-DEBUG-ERROR: the NATS C client "
+            "is not the module's patched copy)");
+        if (skip) {
+            testSkip(sprintf("the test needs a debug build of the module with its patched NATS C client: %s",
+                skip[0]));
+        }
+        assertRegex("armed: True", output, "the object is given to the collector when the library closes");
+        assertFalse(output =~ /nats debug: the library was not closed/,
+            sprintf("the library is closed at exit within its time limit: %s", output));
+        assertRegex("nats debug: the late garbage was freed", output, "the client freed the object");
+    }
+
+    private static string shellQuote(string arg) {
+        return "'" + replace(arg, "'", "'\\''") + "'";
+    }
+}

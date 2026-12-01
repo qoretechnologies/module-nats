@@ -29,6 +29,8 @@
 #include "QoreNatsJetStream.h"
 #include "QoreNatsMicroService.h"
 
+#include <chrono>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -38,6 +40,8 @@ QoreNatsConnection::QoreNatsConnection(const char* url, ExceptionSink* xsink) {
         return;
     }
 
+    // the options open the C client library
+    nats_library_used();
     natsStatus s = natsOptions_Create(&opts);
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to create NATS options");
@@ -50,14 +54,16 @@ QoreNatsConnection::QoreNatsConnection(const char* url, ExceptionSink* xsink) {
         return;
     }
 
-    s = natsConnection_Connect(&conn, opts);
-    if (s != NATS_OK) {
-        nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect to '%s'", url);
+    if (setupDialer(xsink)) {
+        return;
     }
+    connect(url, xsink);
 }
 
 QoreNatsConnection::QoreNatsConnection(const QoreHashNode* options, QoreProgram* pgm,
         ExceptionSink* xsink) {
+    // the options open the C client library
+    nats_library_used();
     natsStatus s = natsOptions_Create(&opts);
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to create NATS options");
@@ -82,13 +88,66 @@ QoreNatsConnection::QoreNatsConnection(const QoreHashNode* options, QoreProgram*
         }
     }
 
-    s = natsConnection_Connect(&conn, opts);
+    if (setupDialer(xsink)) {
+        return;
+    }
+    connect(nullptr, xsink);
+}
+
+int QoreNatsConnection::setupDialer(ExceptionSink* xsink) {
+    std::unique_ptr<NatsSandboxDialer> d(new NatsSandboxDialer(connect_timeout_ms, ip_resolution_order,
+        no_randomize));
+    if (!d->isSandboxed()) {
+        // no sandbox governs the creating code: the C client connects itself
+        return 0;
+    }
+    natsStatus s = natsOptions_SetProxyConnHandler(opts, NatsSandboxDialer::connect, d.get());
     if (s != NATS_OK) {
-        nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect");
+        nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to set the connection handler");
+        return -1;
+    }
+    dialer = std::move(d);
+    return 0;
+}
+
+void QoreNatsConnection::connect(const char* url, ExceptionSink* xsink) {
+    if (cb_ctx) {
+        // the reference of the closed callback, which cnats posts once when the connection closes
+        cb_ctx->ref();
+    }
+    natsStatus s = natsConnection_Connect(&conn, opts);
+    if (cb_ctx && !conn) {
+        // no connection was created, so no closed callback will be posted
+        cb_ctx->release();
+    }
+    if (dialer) {
+        // a cancellation of the first connection is reported as such
+        dialer->takeException(xsink);
+    }
+    if (s != NATS_OK && !*xsink) {
+        if (url) {
+            nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect to '%s'", url);
+        } else {
+            nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect");
+        }
     }
 }
 
 QoreNatsConnection::~QoreNatsConnection() {
+    if (creator.isForkedChild()) {
+        // the connection, its reply subscription, its options and its callback context belong to the parent: the C
+        // client would join the connection's threads, which do not exist here, and the parent's pending callbacks
+        // hold references to the context (see NatsCreatorProcess)
+        return;
+    }
+    // the microservices of the connection are released before the connection is destroyed
+    closeIntern();
+    if (reply_sub) {
+        // the reply callback releases its reference to the replies when the subscription is complete
+        natsSubscription_Unsubscribe(reply_sub);
+        natsSubscription_Destroy(reply_sub);
+        reply_sub = nullptr;
+    }
     if (conn) {
         natsConnection_Destroy(conn);
         conn = nullptr;
@@ -98,11 +157,43 @@ QoreNatsConnection::~QoreNatsConnection() {
         opts = nullptr;
     }
     if (cb_ctx) {
-        ExceptionSink xsink;
-        cb_ctx->cleanup(&xsink);
-        delete cb_ctx;
+        // the closed callback that cnats posted when the connection was destroyed can still be pending; it releases
+        // its own reference
+        cb_ctx->release();
         cb_ctx = nullptr;
     }
+}
+
+void NatsCallbackContext::release() {
+    int prev = refs.fetch_sub(1);
+    assert(prev > 0);
+    if (prev > 1) {
+        return;
+    }
+    {
+        // the last reference can be released on the cnats callback thread, which is registered with Qore for it;
+        // the closures are released under the sandbox of the code that registered them, in their Program
+        QoreForeignThreadHelper fth;
+        QoreSandboxCaptureHelper sch(sandbox);
+        ExceptionSink xsink;
+        {
+            std::unique_ptr<QoreExternalProgramContextHelper> pch;
+            if (pgm) {
+                pch.reset(new QoreExternalProgramContextHelper(&xsink, pgm));
+            }
+            QoreProgram* p = pgm;
+            pgm = nullptr;
+            cleanup(&xsink);
+            pgm = p;
+        }
+        if (pgm) {
+            pgm->deref(&xsink);
+            pgm = nullptr;
+        }
+        // an exception raised by releasing a closure cannot be reported to a caller
+        xsink.clear();
+    }
+    delete this;
 }
 
 int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionSink* xsink) {
@@ -151,7 +242,7 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
     v = options->getKeyValue("nkey_seed");
     if (v.getType() == NT_STRING) {
         QoreStringValueHelper seed(v);
-        if (check_nats_file_access(seed->c_str(), xsink)) {
+        if (check_nats_file_access("nkey_seed", seed->c_str(), xsink)) {
             return -1;
         }
         QoreValue nkey_pub = options->getKeyValue("nkey_pub");
@@ -171,7 +262,7 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
     v = options->getKeyValue("credentials");
     if (v.getType() == NT_STRING) {
         QoreStringValueHelper credentials(v);
-        if (check_nats_file_access(credentials->c_str(), xsink)) {
+        if (check_nats_file_access("credentials", credentials->c_str(), xsink)) {
             return -1;
         }
         s = natsOptions_SetUserCredentialsFromFiles(opts,
@@ -196,6 +287,7 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
     // Connect timeout
     v = options->getKeyValue("connect_timeout_ms");
     if (v.getType() == NT_INT) {
+        connect_timeout_ms = v.getAsBigInt();
         s = natsOptions_SetTimeout(opts, v.getAsBigInt());
         if (s != NATS_OK) {
             nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to set connect timeout");
@@ -246,6 +338,7 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
     // No randomize
     v = options->getKeyValue("no_randomize");
     if (v.getType() == NT_BOOLEAN && v.getAsBool()) {
+        no_randomize = true;
         s = natsOptions_SetNoRandomize(opts, true);
         if (s != NATS_OK) {
             nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to set no randomize");
@@ -379,7 +472,8 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
     // IP resolution order
     v = options->getKeyValue("ip_resolution_order");
     if (v.getType() == NT_INT) {
-        s = natsOptions_IPResolutionOrder(opts, (int)v.getAsBigInt());
+        ip_resolution_order = static_cast<int>(v.getAsBigInt());
+        s = natsOptions_IPResolutionOrder(opts, ip_resolution_order);
         if (s != NATS_OK) {
             nats_error(xsink, "NATS-CONNECTION-ERROR", s,
                 "failed to set IP resolution order");
@@ -435,7 +529,7 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
         QoreValue ca = tls->getKeyValue("ca_cert");
         if (ca.getType() == NT_STRING) {
             QoreStringValueHelper ca_str(ca);
-            if (check_nats_file_access(ca_str->c_str(), xsink)) {
+            if (check_nats_file_access("tls.ca_cert", ca_str->c_str(), xsink)) {
                 return -1;
             }
             s = natsOptions_LoadCATrustedCertificates(opts,
@@ -451,10 +545,10 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
         if (cert.getType() == NT_STRING && key.getType() == NT_STRING) {
             QoreStringValueHelper cert_str(cert);
             QoreStringValueHelper key_str(key);
-            if (check_nats_file_access(cert_str->c_str(), xsink)) {
+            if (check_nats_file_access("tls.client_cert", cert_str->c_str(), xsink)) {
                 return -1;
             }
-            if (check_nats_file_access(key_str->c_str(), xsink)) {
+            if (check_nats_file_access("tls.client_key", key_str->c_str(), xsink)) {
                 return -1;
             }
             s = natsOptions_LoadCertificatesChain(opts,
@@ -582,12 +676,13 @@ int QoreNatsConnection::setupCallbacks(const QoreHashNode* options, QoreProgram*
 
     if (closed) {
         cb_ctx->on_closed = closed->refRefSelf();
-        s = natsOptions_SetClosedCB(opts, closedHandler, cb_ctx);
-        if (s != NATS_OK) {
-            nats_error(xsink, "NATS-CONNECTION-ERROR", s,
-                "failed to set closed callback");
-            return -1;
-        }
+    }
+    // the closed callback is always registered: it releases its reference to the context (see NatsCallbackContext)
+    s = natsOptions_SetClosedCB(opts, closedHandler, cb_ctx);
+    if (s != NATS_OK) {
+        nats_error(xsink, "NATS-CONNECTION-ERROR", s,
+            "failed to set closed callback");
+        return -1;
     }
 
     if (err) {
@@ -623,16 +718,19 @@ int QoreNatsConnection::setupCallbacks(const QoreHashNode* options, QoreProgram*
     return 0;
 }
 
-void QoreNatsConnection::execCallback(ResolvedCallReferenceNode* cb,
-        QoreProgram* pgm, QoreListNode* args) {
-    if (!cb || !pgm) {
+void QoreNatsConnection::execCallback(const NatsCallbackContext* ctx, ResolvedCallReferenceNode* cb,
+        QoreListNode* args) {
+    if (!cb || !ctx->pgm) {
         return;
     }
     // Register this (nats.c) thread with the Qore runtime
     QoreForeignThreadHelper fth;
+    // the callback, and the release of anything it leaves behind, runs under the sandbox of the code that
+    // registered it
+    QoreSandboxCaptureHelper sch(ctx->sandbox);
 
     ExceptionSink xsink;
-    QoreExternalProgramContextHelper pch(&xsink, pgm);
+    QoreExternalProgramContextHelper pch(&xsink, ctx->pgm);
     if (!xsink) {
         if (args) {
             cb->execValue(args, &xsink).discard(&xsink);
@@ -649,17 +747,19 @@ void QoreNatsConnection::execCallback(ResolvedCallReferenceNode* cb,
 
 void QoreNatsConnection::disconnectHandler(natsConnection* nc, void* closure) {
     NatsCallbackContext* ctx = static_cast<NatsCallbackContext*>(closure);
-    execCallback(ctx->on_disconnect, ctx->pgm);
+    execCallback(ctx, ctx->on_disconnect);
 }
 
 void QoreNatsConnection::reconnectHandler(natsConnection* nc, void* closure) {
     NatsCallbackContext* ctx = static_cast<NatsCallbackContext*>(closure);
-    execCallback(ctx->on_reconnect, ctx->pgm);
+    execCallback(ctx, ctx->on_reconnect);
 }
 
 void QoreNatsConnection::closedHandler(natsConnection* nc, void* closure) {
     NatsCallbackContext* ctx = static_cast<NatsCallbackContext*>(closure);
-    execCallback(ctx->on_closed, ctx->pgm);
+    execCallback(ctx, ctx->on_closed);
+    // the closed callback is the last callback of the connection
+    ctx->release();
 }
 
 void QoreNatsConnection::errorHandler(natsConnection* nc, natsSubscription* sub,
@@ -669,6 +769,9 @@ void QoreNatsConnection::errorHandler(natsConnection* nc, natsSubscription* sub,
         return;
     }
     QoreForeignThreadHelper fth;
+    // the callback, and the release of anything it leaves behind, runs under the sandbox of the code that
+    // registered it
+    QoreSandboxCaptureHelper sch(ctx->sandbox);
 
     ExceptionSink xsink;
     QoreExternalProgramContextHelper pch(&xsink, ctx->pgm);
@@ -686,12 +789,12 @@ void QoreNatsConnection::errorHandler(natsConnection* nc, natsSubscription* sub,
 
 void QoreNatsConnection::lameDuckHandler(natsConnection* nc, void* closure) {
     NatsCallbackContext* ctx = static_cast<NatsCallbackContext*>(closure);
-    execCallback(ctx->on_lame_duck, ctx->pgm);
+    execCallback(ctx, ctx->on_lame_duck);
 }
 
 void QoreNatsConnection::discoveredServersHandler(natsConnection* nc, void* closure) {
     NatsCallbackContext* ctx = static_cast<NatsCallbackContext*>(closure);
-    execCallback(ctx->on_discovered_servers, ctx->pgm);
+    execCallback(ctx, ctx->on_discovered_servers);
 }
 
 int QoreNatsConnection::publish(const char* subject, const void* data, int data_len,
@@ -756,6 +859,69 @@ int QoreNatsConnection::publishMsg(const char* subject, const void* data, int da
     return 0;
 }
 
+std::shared_ptr<QoreNatsConnection::ReplyMux> QoreNatsConnection::getReplyMux(ExceptionSink* xsink) {
+    AutoLocker al(reply_init_lock);
+    if (reply_mux) {
+        return reply_mux;
+    }
+
+    natsInbox* inbox = nullptr;
+    natsStatus s = natsInbox_Create(&inbox);
+    if (s != NATS_OK) {
+        nats_error(xsink, "NATS-REQUEST-ERROR", s, "failed to create the reply inbox");
+        return nullptr;
+    }
+    std::shared_ptr<ReplyMux> mux = std::make_shared<ReplyMux>();
+    mux->prefix = std::string(inbox) + ".";
+    natsInbox_Destroy(inbox);
+
+    // the callback keeps a reference to the replies until the subscription is complete
+    std::shared_ptr<ReplyMux>* closure = new std::shared_ptr<ReplyMux>(mux);
+    std::string subject = mux->prefix + "*";
+    s = natsConnection_Subscribe(&reply_sub, conn, subject.c_str(), replyHandler, closure);
+    if (s != NATS_OK) {
+        delete closure;
+        reply_sub = nullptr;
+        nats_error(xsink, "NATS-REQUEST-ERROR", s, "failed to subscribe to the reply inbox");
+        return nullptr;
+    }
+    s = natsSubscription_SetOnCompleteCB(reply_sub, replyComplete, closure);
+    if (s != NATS_OK) {
+        // the callback can still run until the subscription is complete, which is then not reported, so its closure
+        // is not freed
+        natsSubscription_Unsubscribe(reply_sub);
+        natsSubscription_Destroy(reply_sub);
+        reply_sub = nullptr;
+        nats_error(xsink, "NATS-REQUEST-ERROR", s, "failed to set up the reply subscription");
+        return nullptr;
+    }
+    reply_mux = mux;
+    return mux;
+}
+
+void QoreNatsConnection::replyHandler(natsConnection* nc, natsSubscription* sub, natsMsg* msg, void* closure) {
+    ReplyMux& mux = **static_cast<std::shared_ptr<ReplyMux>*>(closure);
+    const char* subject = natsMsg_GetSubject(msg);
+    if (!subject || strncmp(subject, mux.prefix.c_str(), mux.prefix.size())) {
+        natsMsg_Destroy(msg);
+        return;
+    }
+    std::string token(subject + mux.prefix.size());
+    AutoLocker al(mux.m);
+    auto i = mux.replies.find(token);
+    if (i == mux.replies.end() || i->second) {
+        // the request is no longer waiting (it timed out or was cancelled), or it already has its reply
+        natsMsg_Destroy(msg);
+        return;
+    }
+    i->second = msg;
+    mux.cond.broadcast();
+}
+
+void QoreNatsConnection::replyComplete(void* closure) {
+    delete static_cast<std::shared_ptr<ReplyMux>*>(closure);
+}
+
 QoreHashNode* QoreNatsConnection::request(const char* subject, const void* data,
         int data_len, int64 timeout_ms, ExceptionSink* xsink) {
     if (!conn) {
@@ -767,46 +933,79 @@ QoreHashNode* QoreNatsConnection::request(const char* subject, const void* data,
         return nullptr;
     }
 
-    int64 remaining_ms = timeout_ms;
+    // the request is published once; its reply is delivered by the reply subscription
+    std::shared_ptr<ReplyMux> mux = getReplyMux(xsink);
+    if (!mux) {
+        return nullptr;
+    }
+    std::string token = std::to_string(++reply_counter);
+    std::string reply_subject = mux->prefix + token;
+    {
+        AutoLocker al(mux->m);
+        mux->replies[token] = nullptr;
+    }
+    // the request stops waiting when this call returns: a later reply is dropped
+    struct WaitingRequest {
+        ReplyMux& mux;
+        const std::string& token;
 
-    while (true) {
-        if (qore_check_cancel(xsink)) {
-            return nullptr;
+        ~WaitingRequest() {
+            AutoLocker al(mux.m);
+            auto i = mux.replies.find(token);
+            if (i != mux.replies.end()) {
+                if (i->second) {
+                    natsMsg_Destroy(i->second);
+                }
+                mux.replies.erase(i);
+            }
         }
+    } waiting_request{*mux, token};
 
-        int64 effective_timeout = (remaining_ms > QORE_IO_POLL_INTERVAL_MS)
-            ? QORE_IO_POLL_INTERVAL_MS : remaining_ms;
+    natsStatus s = natsConnection_PublishRequest(conn, subject, reply_subject.c_str(), data, data_len);
+    if (s != NATS_OK) {
+        nats_error(xsink, "NATS-REQUEST-ERROR", s, "request to subject '%s' failed", subject);
+        return nullptr;
+    }
 
-        natsMsg* reply = nullptr;
-        natsStatus s = natsConnection_Request(&reply, conn, subject,
-            data, data_len, effective_timeout);
-
-        if (s == NATS_OK) {
-            NatsMsgHolder holder(reply);
-            return nats_msg_to_hash(reply, xsink);
-        }
-
-        if (s == NATS_NO_RESPONDERS) {
-            xsink->raiseException("NATS-TIMEOUT-ERROR",
-                "request to subject '%s': no responders available", subject);
-            return nullptr;
-        }
-
-        if (s == NATS_TIMEOUT) {
-            remaining_ms -= effective_timeout;
-            if (remaining_ms <= 0) {
+    // wait for the reply; the wait ends as soon as the thread is cancelled or its Program is interrupted
+    natsMsg* reply = nullptr;
+    {
+        auto deadline = std::chrono::steady_clock::now()
+            + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 0);
+        AutoLocker al(mux->m);
+        while (!(reply = mux->replies[token])) {
+            int64 remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (remaining <= 0) {
                 xsink->raiseException("NATS-TIMEOUT-ERROR",
                     "request to subject '%s' timed out after %lld ms",
                     subject, timeout_ms);
                 return nullptr;
             }
-            continue;
+            // rounded up, so that the wait does not end before the deadline
+            int64 wait_ms = (remaining + 999) / 1000;
+#ifdef _QORE_HAS_CANCELLABLE_POLL
+            if (mux->cond.waitWithInterrupt(&mux->m, wait_ms, xsink) == QORE_COND_RESULT_INTERRUPTED) {
+                return nullptr;
+            }
+#else
+            mux->cond.wait2(&mux->m, wait_ms > QORE_IO_POLL_INTERVAL_MS ? QORE_IO_POLL_INTERVAL_MS : wait_ms);
+            if (qore_check_cancel(xsink)) {
+                return nullptr;
+            }
+#endif
         }
+        // the reply is taken from the waiting request
+        mux->replies[token] = nullptr;
+    }
 
-        nats_error(xsink, "NATS-REQUEST-ERROR", s,
-            "request to subject '%s' failed", subject);
+    NatsMsgHolder holder(reply);
+    if (natsMsg_IsNoResponders(reply)) {
+        xsink->raiseException("NATS-TIMEOUT-ERROR",
+            "request to subject '%s': no responders available", subject);
         return nullptr;
     }
+    return nats_msg_to_hash(reply, xsink);
 }
 
 QoreNatsSubscription* QoreNatsConnection::subscribe(const char* subject,
@@ -864,7 +1063,13 @@ int QoreNatsConnection::drain(ExceptionSink* xsink) {
     if (qore_check_cancel(xsink)) {
         return -1;
     }
-    natsStatus s = natsConnection_Drain(conn);
+    natsStatus s;
+    {
+        // an endpoint of a microservice is added either before the drain starts, so that the drain completes it, or
+        // not at all (see QoreNatsMicroService::addEndpointIntern())
+        std::unique_lock<std::mutex> tl = services->lock();
+        s = natsConnection_Drain(conn);
+    }
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to drain connection");
         return -1;
@@ -873,8 +1078,32 @@ int QoreNatsConnection::drain(ExceptionSink* xsink) {
 }
 
 void QoreNatsConnection::close() {
-    if (conn) {
-        natsConnection_Close(conn);
+    if (creator.isForkedChild()) {
+        // the C client would join the connection's threads, which exist only in the parent; the connection is
+        // abandoned in this process, whose later calls report that it is not connected (see NatsCreatorProcess)
+        conn = nullptr;
+        return;
+    }
+    closeIntern();
+}
+
+void QoreNatsConnection::closeIntern() {
+    if (!conn) {
+        return;
+    }
+    // no microservice can be created on the connection from now on; those that have an object are released here
+    std::vector<std::shared_ptr<MicroServiceState>> live = services->close();
+    // closing the connection closes the subscriptions of all of its microservices, also those that drain because
+    // their objects were destroyed or because cnats refused them: their delivery threads complete them once the
+    // request handlers in progress return, and the done handler of each service runs then (qore#7877)
+    natsConnection_Close(conn);
+    for (const std::shared_ptr<MicroServiceState>& state : live) {
+        QoreNatsMicroService::releaseService(*state, true);
+    }
+    // a request handler of a microservice, or the release of its handlers, cannot wait for the done handlers, one
+    // of which waits for it to return; the services are then released when the done handlers run
+    if (!QoreNatsMicroService::inServiceCallback()) {
+        services->waitDone();
     }
 }
 
@@ -1376,5 +1605,11 @@ QoreNatsMicroService* QoreNatsConnection::createMicroService(const QoreHashNode*
         xsink->raiseException("NATS-MICRO-ERROR", "not connected");
         return nullptr;
     }
-    return new QoreNatsMicroService(conn, config, pgm, xsink);
+    QoreNatsMicroService* svc = new QoreNatsMicroService(conn, services, config, pgm, xsink);
+    if (*xsink) {
+        // a service that failed to be created is not used
+        svc->deref();
+        return nullptr;
+    }
+    return svc;
 }

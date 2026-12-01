@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = None
-FILES = ('msg.c', 'url.c', 'util.c', 'glib/glib_last_error.c')
+FILES = ('msg.c', 'url.c', 'util.c', 'glib/glib_last_error.c', 'micro_endpoint.c', 'glib/glib_gc.c')
 
 
 class NatsSourcesTest(unittest.TestCase):
@@ -36,7 +36,7 @@ cmake_minimum_required(VERSION 3.21...3.31)
 project(NatsSourceTest C)
 add_subdirectory(native)
 include("{ROOT}/cmake/PrepareNatsSources.cmake")
-qore_prepare_nats_sources("{self.source}")
+qore_prepare_nats_sources("{self.source}" 3.12.0)
 get_target_property(prepared nats_static SOURCES)
 file(WRITE "${{CMAKE_BINARY_DIR}}/sources.txt" "${{prepared}}")
 ''')

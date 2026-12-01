@@ -28,6 +28,8 @@ export MAKE_JOBS=4
 # install nats.c client library from source
 NATS_C_VERSION=v3.12.0
 git clone --depth 1 --branch ${NATS_C_VERSION} https://github.com/nats-io/nats.c.git /tmp/nats-c
+# the module's fixes to the client, which a bundled build applies too (cmake/NatsSourcePatches.cmake)
+cmake -DNATS_SOURCE_DIR=/tmp/nats-c -P ${MODULE_SRC_DIR}/cmake/PatchNatsSources.cmake
 
 # patch nats.c bug: _update_last_error() called unconditionally even when
 # err is NULL, causing NumErrors to increment on every successful request
@@ -81,8 +83,13 @@ useradd -o -m -d /home/qore -u ${QORE_UID} -g ${QORE_GID} qore
 chown -R qore:qore ${MODULE_SRC_DIR}
 
 # run the tests
-export QORE_MODULE_DIR=${MODULE_SRC_DIR}/qlib:${QORE_MODULE_DIR}
+export QORE_MODULE_DIR=${MODULE_SRC_DIR}/qlib:${MODULE_SRC_DIR}/build:${QORE_MODULE_DIR}
 cd ${MODULE_SRC_DIR}
+# the tests must load the modules that this job built, not the copies that the image already has
+${MODULE_SRC_DIR}/test/docker_test/check-loaded-modules.sh ${MODULE_SRC_DIR}/build gosu qore:qore
 for test in test/*.qtest; do
     gosu qore:qore qore --enable-debug $test -vv
 done
+
+# ... and they still do once the tests have run
+${MODULE_SRC_DIR}/test/docker_test/check-loaded-modules.sh ${MODULE_SRC_DIR}/build gosu qore:qore
