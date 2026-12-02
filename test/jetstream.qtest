@@ -135,6 +135,7 @@ public class JetStreamTest inherits QUnit::Test {
         addTestCase("kv watcher watchMulti test", \kvWatcherWatchMultiTest());
         addTestCase("kv watcher updates_only test", \kvWatcherUpdatesOnlyTest());
         addTestCase("kv watcher ignore_deletes test", \kvWatcherIgnoreDeletesTest());
+        addTestCase("kv watcher ordered reset with history test", \kvWatcherOrderedResetHistoryTest());
         addTestCase("kv watcher timeout test", \kvWatcherTimeoutTest());
         addTestCase("kv watcher channel test", \kvWatcherChannelTest());
 
@@ -1221,17 +1222,17 @@ public class JetStreamTest inherits QUnit::Test {
         NatsKeyValueWatcher watcher = kv.watchAll(
             cast<hash<NatsKVWatchOptions>>({"updates_only": True, "ignore_deletes": True}));
 
-        # Put and then delete a key
+        # Put a key and wait for the watcher to receive it before deleting: with the default history of 1
+        # (MaxMsgsPerSubject=1), kv.delete("del-key") immediately evicts the put revision from the stream,
+        # so deleting before reading races with server delivery (qore#8281).
         kv.putString("del-key", "del-value");
-        kv.delete("del-key");
-
-        # Put another key
-        kv.putString("keep-key", "keep-value");
-
-        # Should receive the put for del-key
         *hash<NatsKVEntry> e1 = watcher.next(5s);
         assertEq(True, exists e1);
         assertEq("del-key", e1.key);
+
+        # Now delete del-key and put keep-key; the delete must be ignored
+        kv.delete("del-key");
+        kv.putString("keep-key", "keep-value");
 
         # Should receive the put for keep-key (the delete is ignored)
         *hash<NatsKVEntry> e2 = watcher.next(5s);
@@ -1239,6 +1240,55 @@ public class JetStreamTest inherits QUnit::Test {
         assertEq("keep-key", e2.key);
 
         watcher.stop();
+        js.deleteKeyValue(bucket);
+        conn.close();
+    }
+
+    kvWatcherOrderedResetHistoryTest() {
+        # Deterministic ordered-consumer reset check (qore#8281): with history >= 2, even if the watcher's
+        # server-side ordered consumer is deleted before any put is delivered (forcing a heartbeat-driven
+        # consumer recreate), the put revision of del-key is retained in the stream and delivered before
+        # keep-key while the delete revision is ignored.
+        NatsConnection conn(url);
+        JetStreamContext js = conn.jetStream();
+
+        string bucket = "test-watchreset-" + string(rand() % 100000);
+        NatsKeyValueStore kv = js.createKeyValue(cast<hash<NatsKVConfig>>({
+            "bucket": bucket,
+            "storage": NATS_STORAGE_MEMORY,
+            "history": 2,
+        }));
+
+        NatsKeyValueWatcher watcher = kv.watchAll(
+            cast<hash<NatsKVWatchOptions>>({"updates_only": True, "ignore_deletes": True}));
+
+        list<string> consumers = js.listConsumerNames("KV_" + bucket);
+        assertEq(1, consumers.size(), "watcher created one ordered consumer");
+        js.deleteConsumer("KV_" + bucket, consumers[0]);
+
+        kv.putString("del-key", "del-value");
+        kv.delete("del-key");
+        kv.putString("keep-key", "keep-value");
+
+        # Heartbeat-driven ordered-consumer recreation (default 5 s heartbeat, 2 missed heartbeats)
+        *hash<NatsKVEntry> e1 = watcher.next(20s);
+        assertEq(True, exists e1, "received del-key after ordered-consumer reset");
+        assertEq("del-key", e1.key);
+        assertEq(1, e1.revision);
+
+        *hash<NatsKVEntry> e2 = watcher.next(5s);
+        assertEq(True, exists e2, "received keep-key after ordered-consumer reset (delete ignored)");
+        assertEq("keep-key", e2.key);
+        assertEq(3, e2.revision);
+
+        # _recreateOrderedCons() delivers e1/e2 on the new inbox before its AddConsumer reply updates
+        # jsi->consumer, so stop() may still try to delete the already-deleted consumer name (Not Found).
+        try {
+            watcher.stop();
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("NATS-KV-WATCH-ERROR", ex.err);
+            assertRegex("Not Found", ex.desc);
+        }
         js.deleteKeyValue(bucket);
         conn.close();
     }
