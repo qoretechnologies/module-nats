@@ -68,12 +68,9 @@ chmod +x /usr/local/bin/nats
 echo && echo "-- building module --"
 mkdir -p ${MODULE_SRC_DIR}/build
 cd ${MODULE_SRC_DIR}/build
-cmake .. -DCMAKE_BUILD_TYPE=debug -DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}
+cmake .. -DCMAKE_BUILD_TYPE=debug -DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX} -DQORE_AOT_LINK_SOURCE_MODULES=ON
 make -j${MAKE_JOBS}
 make install
-
-# Verify that source-owned provider presentation catalogs match this checkout.
-${MODULE_SRC_DIR}/test/docker_test/check-i18n.sh
 
 # add Qore user and group
 groupadd -o -g ${QORE_GID} qore
@@ -82,14 +79,4 @@ useradd -o -m -d /home/qore -u ${QORE_UID} -g ${QORE_GID} qore
 # own everything by the qore user
 chown -R qore:qore ${MODULE_SRC_DIR}
 
-# run the tests
-export QORE_MODULE_DIR=${MODULE_SRC_DIR}/qlib:${MODULE_SRC_DIR}/build:${QORE_MODULE_DIR}
-cd ${MODULE_SRC_DIR}
-# the tests must load the modules that this job built, not the copies that the image already has
-${MODULE_SRC_DIR}/test/docker_test/check-loaded-modules.sh ${MODULE_SRC_DIR}/build gosu qore:qore
-for test in test/*.qtest; do
-    gosu qore:qore qore --enable-debug $test -vv
-done
-
-# ... and they still do once the tests have run
-${MODULE_SRC_DIR}/test/docker_test/check-loaded-modules.sh ${MODULE_SRC_DIR}/build gosu qore:qore
+"${MODULE_SRC_DIR}/test/docker_test/test-built-modules.sh" gosu qore:qore
