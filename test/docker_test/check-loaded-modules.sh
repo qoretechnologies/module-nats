@@ -10,19 +10,15 @@
 # user modules (<name>.qmod, <name>/<name>.qmod) and user module sources (<name>.qm, <name>/<name>.qm). A module
 # that this repository does not install, such as a dependency from the image, is not checked.
 #
-# A module passes only if the file that it loads from, with symbolic links resolved, is in the build directory or in
-# this checkout's qlib directory, neither of which the image can have a copy in. A file that the manifest lists does
-# not pass: the manifest gives the path that the install wrote to, which is also where the image has its own copy, so
-# the path does not show which of the two is there (under "make install DESTDIR=...", the image's copy stays there and
-# the manifest still lists it). The module path of the tests must therefore start with these two directories.
+# Resolve symlinks so a test that prepends the source qlib directory can use the qmod linked there by CMake.
+# An installed qmod or a source .qm file cannot establish that the job tested the compiled module.
 #
 # Copyright 2026 Qore Technologies, s.r.o.
 
-set -e
+set -eo pipefail
 
 build_dir=$(readlink -f "$1")
 shift
-src_dir=$(readlink -f "$(dirname "$0")/../..")
 manifest="${build_dir}/install_manifest.txt"
 
 if [ ! -s "${manifest}" ]; then
@@ -49,9 +45,13 @@ fi
 failed=0
 for module in ${modules}; do
     # the marker keeps anything else that loading the module prints on stdout out of the result
-    loaded=$("$@" qore -l "${module}" \
-        -e "printf(\"\nloaded-module-file=%s\n\", get_module_hash().\"${module}\".filename);" \
-        | sed -n 's/^loaded-module-file=//p') || true
+    if ! loaded=$("$@" qore -l "${module}" \
+            -e "printf(\"\nloaded-module-file=%s\n\", get_module_hash().\"${module}\".filename);" \
+            | sed -n 's/^loaded-module-file=//p'); then
+        echo "ERROR: probe for module '${module}' failed" >&2
+        failed=1
+        continue
+    fi
     if [ -z "${loaded}" ]; then
         echo "ERROR: module '${module}', which this job installed, cannot be loaded" >&2
         failed=1
@@ -59,10 +59,10 @@ for module in ${modules}; do
     fi
     resolved=$(readlink -f "${loaded}")
     case "${resolved}" in
-        "${build_dir}"/*|"${src_dir}/qlib"/*)
+        "${build_dir}"/*.qmod)
             ;;
         *)
-            echo "ERROR: module '${module}' loads from '${loaded}', which is not in ${build_dir} or ${src_dir}/qlib" >&2
+            echo "ERROR: module '${module}' loads from '${loaded}', expected a .qmod from ${build_dir}" >&2
             failed=1
             continue
             ;;
