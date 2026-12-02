@@ -42,10 +42,12 @@ compatibility with glibc's type-generic string functions, and fixes for two
 races of the client: a microservice endpoint whose subscription the client
 closed at the moment it was subscribed never completed, so that closing its
 connection never returned, and objects that the client's threads released
-while the library was closed at exit were lost.
+while the library was closed at exit were lost (the backport of upstream
+nats.c e35b7eb2, nats-io/nats.c#1060).
 `cmake -DNATS_SOURCE_DIR=<checkout> -P cmake/PatchNatsSources.cmake` patches a
 nats.c 3.12.0 or 3.13.0 checkout before it is built and installed (a checkout
-that has the fixes is left as it is; one that is neither is refused). An installed libnats
+that has the fixes is left as it is; one that is neither is refused, as is one
+patched with an older version of the fixes: fetch a fresh copy of the release). An installed libnats
 without the fixes is used only with `-DNATS_USE_UNPATCHED_SYSTEM_LIBRARY=ON`,
 with a warning: it keeps both races (a rare `close()` hang, a rare leak at
 exit). The downloaded sources remain unchanged; hash checks require reviewing
@@ -53,6 +55,8 @@ these fixes when the dependency version changes. Verify source preparation with:
 
 ```bash
 python3 test/test_nats_sources.py --source-dir build/_deps/nats_c-src -v
+# a pristine 3.13.0 checkout
+python3 test/test_nats_sources.py --source-dir <nats.c checkout> --version 3.13.0 -v
 ```
 
 ## Quick Start

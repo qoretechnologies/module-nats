@@ -175,7 +175,7 @@ extern "C" {
 typedef pthread_t natsThread;
 typedef void (*natsThreadCb)(void* arg);
 natsStatus natsThread_Create(natsThread** t, natsThreadCb cb, void* arg);
-void natsThread_Detach(natsThread* t);
+void natsThread_Join(natsThread* t);
 void natsThread_Destroy(natsThread* t);
 }
 
@@ -198,7 +198,7 @@ struct DebugLateFree {
     bool armed = false;
     //! set when the garbage collector thread ended
     bool collector_ended = false;
-    //! the C client thread that gives the object to the collector
+    //! the C client thread that gives the object to the collector; joined when the library is closed
     natsThread* thread = nullptr;
     //! the garbage collected object, which reports that it was freed
     natsGCItem item = {nullptr, nullptr};
@@ -225,25 +225,23 @@ void debug_gc_thread_exit() {
 // gives the test object to the collector after the collector thread ended, as a subscription thread of the client
 // can when the library is closed
 void debug_late_free_thread(void*) {
-    natsThread* t;
     {
         std::unique_lock<std::mutex> lock(debug_late_free.m);
         debug_late_free.cond.wait(lock, [] { return debug_late_free.collector_ended; });
-        t = debug_late_free.thread;
-        debug_late_free.thread = nullptr;
     }
     if (!natsGC_collect(&debug_late_free.item)) {
-        // not reached: the object has a free function
+        // the patched client (upstream nats.c #1060) refuses objects once the library is shutting down, so that the
+        // caller frees them, as natsMsg_Destroy() does; an unpatched client takes the object, which is then lost (an
+        // older version of the module's fixes took it and freed it when the library was freed)
         debug_late_free_item(&debug_late_free.item);
     }
-    natsThread_Detach(t);
-    natsThread_Destroy(t);
 }
 }
 
 //! Debug-only: gives a garbage collected object to the C client's collector after its thread ended, at exit
-/** The object is freed only by the patched client, which frees the objects collected after its collector thread
-    ended; when the module is deleted, it writes to stderr whether the object was freed:
+/** The object is freed only with the patched client, whose collector refuses objects once the library is shutting
+    down, so that the caller frees them (upstream nats.c #1060); when the module is deleted, it writes to stderr
+    whether the object was freed:
     \c "nats debug: the late garbage was freed" or \c "... was lost"
 
     @return \c True: the object is given to the collector when the library is closed
@@ -527,12 +525,27 @@ static void nats_module_delete() {
     natsStatus close_status = nats_CloseAndWait(5000);
 #ifdef DEBUG
     if (debug_late_free.armed) {
-        // see f_dbg_gc_free_after_collector_exit(); the library frees the object, if at all, when its last thread
-        // ended, which a timeout of the close does not tell
+        // see f_dbg_gc_free_after_collector_exit(); the object is freed, if at all, by the thread that gives it to
+        // the collector, which the close waits for, and which a timeout of the close does not tell
         if (close_status == NATS_TIMEOUT) {
             fprintf(stderr, "nats debug: the library was not closed within 5 seconds\n");
+        } else if (close_status != NATS_OK) {
+            // the library was not closed (its collector thread did not end), so the thread still waits for it
+            fprintf(stderr, "nats debug: the library could not be closed: %s\n", natsStatus_GetText(close_status));
         } else {
             fprintf(stderr, "nats debug: the late garbage was %s\n", debug_late_free.freed.load() ? "freed" : "lost");
+            // the close waited for the thread's reference to the library, which it releases just before it ends;
+            // joined here, so that it has ended (and its resources were freed) before the process exits
+            natsThread* t;
+            {
+                std::lock_guard<std::mutex> lock(debug_late_free.m);
+                t = debug_late_free.thread;
+                debug_late_free.thread = nullptr;
+            }
+            if (t) {
+                natsThread_Join(t);
+                natsThread_Destroy(t);
+            }
         }
     }
 #else

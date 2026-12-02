@@ -17,16 +17,16 @@ elseif(NOT state STREQUAL "pristine")
     string(JOIN ", " versions ${QORE_NATS_VERSIONS})
     message(FATAL_ERROR "the nats.c sources in ${NATS_SOURCE_DIR} are neither those of a supported release "
         "(${versions}) nor those releases with the module's fixes: the files that the fixes change "
-        "(${QORE_NATS_PATCHED_FILES}) were modified otherwise, or the release is not supported; review "
-        "cmake/NatsSourcePatches.cmake")
+        "(QORE_NATS_PATCHED_FILES_<version> in cmake/NatsSourcePatches.cmake) were modified otherwise, also by an "
+        "older version of the fixes (fetch the release again then), or the release is not supported")
 endif()
 set(index 0)
-foreach(file IN LISTS QORE_NATS_PATCHED_FILES)
+foreach(file IN LISTS QORE_NATS_PATCHED_FILES_${version})
     qore_patch_nats_source("${NATS_SOURCE_DIR}" "${file}" "${version}" "patched_${index}")
     math(EXPR index "${index} + 1")
 endforeach()
 set(index 0)
-foreach(file IN LISTS QORE_NATS_PATCHED_FILES)
+foreach(file IN LISTS QORE_NATS_PATCHED_FILES_${version})
     file(WRITE "${NATS_SOURCE_DIR}/src/${file}" "${patched_${index}}")
     math(EXPR index "${index} + 1")
 endforeach()
