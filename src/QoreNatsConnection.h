@@ -204,6 +204,8 @@ private:
     int ip_resolution_order = 0;
     //! the no_randomize option, for the dialer
     bool no_randomize = false;
+    //! true if user information was configured: in a server URL, or with the token, username or password options
+    bool has_userinfo = false;
 
     //! The replies to the requests of the connection, shared with the callback of the reply subscription
     struct ReplyMux {
@@ -244,6 +246,16 @@ private:
     //! Closes the connection and releases its microservices; see close()
     DLLLOCAL void closeIntern();
 
+    //! Returns the connected URL without user information
+    /** The C client rebuilds the URL with the user information that it was given, which cannot be told from the host
+        in every case (an empty user name drops the \c '@'), so the result is built from the scheme, a
+        \c "<masked>@" marker if user information was configured, and the host and port of the server in the C
+        client's server list (which never has user information)
+
+        @param full the URL that the C client returns
+    */
+    DLLLOCAL std::string getSafeConnectedUrl(const char* full);
+
     //! Configure options from a hash
     /** @param options the options
         @param pgm the Program of the code that creates the connection, for the process-wide TLS verification mode
@@ -256,7 +268,7 @@ private:
         mode is \c TlsVerifyMode::Tolerant (see nats_global_tls_verify_tolerant()), and the host name of a single
         server is verified also with a C client library built without forced host name verification
 
-        @param url the URL (or comma-separated list), or nullptr
+        @param url the URL, or nullptr
         @param servers the \c servers option, or nullptr
         @param pgm the Program of the code that creates the connection, or nullptr for the current Program
         @param xsink the exception sink

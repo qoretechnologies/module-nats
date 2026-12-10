@@ -71,43 +71,52 @@ DLLLOCAL void nats_micro_error(ExceptionSink* xsink, const char* err, microError
 DLLLOCAL QoreHashNode* nats_msg_to_hash(natsMsg* msg, ExceptionSink* xsink);
 
 //! Check sandbox network access for a NATS URL
-/** @param url the NATS server URL (\c nats://host:port, \c natss://host:port, \c tls://host:port or host:port), or
-    a comma-separated list of them: every server is checked; the host and port are parsed as the C client parses
-    a URL
+/** @param url the NATS server URL (\c nats://host:port, \c natss://host:port, \c tls://host:port or host:port): one
+    URL, as the C client takes it; the host and port are parsed as the C client parses a URL (see nats_parse_url())
     @param xsink the exception sink
     @return 0 on success, -1 if access was denied
 */
 DLLLOCAL int check_nats_network_access(const char* url, ExceptionSink* xsink);
 
-//! Returns the NATS URL (or comma-separated list) with the user information of every server masked
-/** The user information (a user name, a password or a token: everything before the last \c '@' of a server, as the
-    C client parses it) is replaced with \c "<masked>"; the scheme, host and port are kept.  Every error message that
-    names a URL uses it.
-
-    @param url the URL
-    @return the URL for error messages
-*/
-DLLLOCAL std::string nats_safe_url(const char* url);
-
-//! A server of a NATS URL
+//! A NATS server URL as the C client parses it
 struct NatsServerUrl {
-    //! the scheme in lower case; empty if the URL has none
+    //! the scheme in lower case; empty if the URL has none (the C client then uses \c nats)
     std::string scheme;
+    //! true if the URL has user information (a user name, a password or a token)
+    bool has_userinfo = false;
     //! the host name or address (an IPv6 address without its brackets)
     std::string host;
     //! the port
     int port = 4222;
 
-    //! Returns true if the scheme requires TLS (\c tls or \c natss)
+    //! Returns true if the scheme requires TLS (\c tls or \c natss, in any case)
     DLLLOCAL bool requiresTls() const {
         return scheme == "tls" || scheme == "natss";
     }
 };
 
-//! Parses a NATS URL or a comma-separated list of them into its servers
-DLLLOCAL std::vector<NatsServerUrl> nats_parse_server_urls(const char* url);
+//! Parses one NATS server URL as the C client parses it (natsUrl_Create())
+/** The C client takes the \c url option and each server of the \c servers option as one URL (a comma does not
+    separate servers there): white space around it is ignored, the scheme ends at the first \c "://", the user
+    information ends at the last \c '@', and the port follows the last \c ':' after the end of an IPv6 address
 
-//! Returns true if any server of the NATS URL (or comma-separated list) has the \c tls or \c natss scheme
+    The rule is the same as that of \c NatsHelper::parseUrl() in the NatsUtil module.
+*/
+DLLLOCAL NatsServerUrl nats_parse_url(const char* url);
+
+//! Returns the NATS URL with its user information masked
+/** The user information (a user name, a password or a token: everything before the last \c '@', as the C client
+    parses it, also an empty user name or one with a comma) is replaced with \c "<masked>"; the scheme, host and port
+    are kept.  Every error message that names a URL uses it.
+
+    The rule is the same as that of \c NatsHelper::getSafeUrl() in the NatsUtil module.
+
+    @param url the URL
+    @return the URL for messages
+*/
+DLLLOCAL std::string nats_safe_url(const char* url);
+
+//! Returns true if the NATS URL has the \c tls or \c natss scheme (see nats_parse_url())
 DLLLOCAL bool nats_url_requires_tls(const char* url);
 
 //! Returns true if the process-wide TLS verification mode of %Qore is \c TlsVerifyMode::Tolerant

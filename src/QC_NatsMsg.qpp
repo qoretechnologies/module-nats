@@ -26,6 +26,22 @@
 
 #include "nats-module.h"
 
+/** @defgroup nats_tls_constants NATS TLS Constants
+    Constants about the TLS support of the module
+*/
+///@{
+namespace Qore::Nats;
+//! True if the NATS C client library verifies the host name of every server that it connects to with TLS
+/** The bundled library is built so; an installed library is assumed not to be unless the module is built with the
+    \c NATS_SYSTEM_LIBRARY_VERIFIES_HOSTS CMake option.  If it is False, a connection with a \c tls:// or
+    \c natss:// URL and without the \c tls option verifies one expected host name for all its servers (see
+    @ref natstls_url)
+
+    @since %nats 1.1
+*/
+const NATS_FORCED_HOST_VERIFICATION = qore((bool)QORE_NATS_FORCED_HOST_VERIFY);
+///@}
+
 /** @defgroup nats_retention_policies NATS JetStream Retention Policies
     These constants define JetStream stream retention policies.
 */

@@ -235,7 +235,8 @@ module NatsDataProvider {
       new \c ssl_ca_file, \c ssl_cert_path and \c ssl_key_path options (see @ref natsdataprovider_tls,
       <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
     - connection errors no longer include credentials: the user information of a URL is masked in every message
-      that names it (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+      that names it, and the \c token option is sensitive
+      (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 
     @section natsdataprovider_v1_0 NatsDataProvider Module Version 1.0
     - initial release

@@ -33,6 +33,14 @@ find_package(Qore 3.0 REQUIRED)
 option(NATS_USE_BUNDLED "build the pinned nats.c release with the module's fixes, also if nats.c is installed" OFF)
 option(NATS_USE_UNPATCHED_SYSTEM_LIBRARY
     "use an installed nats.c without the module's fixes (a close of a connection can hang)" OFF)
+# whether nats.c verifies the host name of each server that it connects to with TLS (built with
+# NATS_BUILD_TLS_FORCE_HOST_VERIFY, its default): the bundled build always does; for an installed library it cannot be
+# told, so it is assumed not to, unless this option is set; the module then verifies one expected host name for all
+# servers (see the "TLS URLs" section of the TLS guide)
+option(NATS_SYSTEM_LIBRARY_VERIFIES_HOSTS
+    "the installed nats.c was built with NATS_BUILD_TLS_FORCE_HOST_VERIFY (host name verification of every server)"
+    OFF)
+set(QORE_NATS_FORCED_HOST_VERIFY ${NATS_SYSTEM_LIBRARY_VERIFIES_HOSTS})
 set(NATS_PATCH_SYMBOLS qore_nats_micro_endpoint_subscribed_hook qore_nats_gc_thread_exit_hook)
 if(NOT NATS_USE_BUNDLED)
     find_path(NATS_INCLUDE_DIR nats/nats.h)
@@ -82,6 +90,9 @@ if(NATS_USE_BUNDLED OR NOT NATS_INCLUDE_DIR OR NOT NATS_LIBRARY)
     include(FetchContent)
     set(NATS_BUILD_STREAMING OFF CACHE BOOL "" FORCE)
     set(NATS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    # the bundled build verifies the host name of every server that it connects to with TLS
+    set(NATS_BUILD_TLS_FORCE_HOST_VERIFY ON CACHE BOOL "" FORCE)
+    set(QORE_NATS_FORCED_HOST_VERIFY ON)
     set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
     # Build static only to avoid target name conflict with our "nats" module
     set(NATS_BUILD_LIB_SHARED OFF CACHE BOOL "" FORCE)
@@ -177,6 +188,12 @@ set(QORE_DOX_TMPL_SRC
 add_library(${module_name} MODULE ${CPP_SRC} ${QPP_SOURCES})
 # the version that the module reports is the project version
 target_compile_definitions(${module_name} PRIVATE QORE_NATS_MODULE_VERSION="${PROJECT_VERSION}")
+if(QORE_NATS_FORCED_HOST_VERIFY)
+    target_compile_definitions(${module_name} PRIVATE QORE_NATS_FORCED_HOST_VERIFY=1)
+else()
+    target_compile_definitions(${module_name} PRIVATE QORE_NATS_FORCED_HOST_VERIFY=0)
+endif()
+message(STATUS "nats.c verifies the host name of every TLS server: ${QORE_NATS_FORCED_HOST_VERIFY}")
 
 include_directories(${CMAKE_SOURCE_DIR}/src)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})

@@ -25,11 +25,11 @@
 #! Contains all public definitions in the NatsUtil module
 public namespace Nats {
 
-#! Parsed NATS URL components
+#! Parsed NATS URL components; see @ref Nats::NatsHelper::parseUrl() "NatsHelper::parseUrl()"
 public hashdecl NatsUrlInfo {
-    #! URL scheme ("nats" or "tls")
+    #! URL scheme in lower case (ex: \c "nats", \c "tls" or \c "natss"); \c "nats" if the URL has none
     string scheme = "nats";
-    #! Server hostname
+    #! Server hostname (an IPv6 address without its brackets)
     string host = "localhost";
     #! Server port
     int port = 4222;
@@ -37,6 +37,10 @@ public hashdecl NatsUrlInfo {
     *string username;
     #! Optional password for authentication
     *string password;
+    #! True if the URL has user information (a user name, a password or a token), also an empty one
+    /** @since NatsUtil 1.1
+    */
+    bool has_userinfo = False;
 }
 
 #! NATS helper utility class
@@ -84,53 +88,64 @@ public class NatsHelper {
         return True;
     }
 
-    #! Parses a NATS URL into components
-    /** @param url the NATS URL
+    #! Parses a NATS URL into components as the C client parses it
+    /** @param url the NATS URL: one server, as the C client takes the \c url option and each server of the
+        \c servers option (a comma does not separate servers there)
         @return a hash<NatsUrlInfo> with parsed URL components
 
-        Supports nats://, tls://, and bare host:port formats.
+        White space around the URL is ignored, the scheme ends at the first \c "://", the user information ends at
+        the last \c "@" (the user name ends at its first \c ":"), and the port follows the last \c ":" after the end
+        of an IPv6 address; the binary module parses URLs with the same rule (since NatsUtil 1.1)
     */
     static hash<NatsUrlInfo> parseUrl(string url) {
-        hash<NatsUrlInfo> result();
-
-        string remaining = url;
-
-        # Parse scheme
-        if (remaining =~ /^(nats|tls):\/\//) {
-            result.scheme = (remaining =~ x/^(nats|tls)/)[0];
-            remaining = regex_subst(remaining, "^(nats|tls):\\/\\/", "");
+        hash<NatsUrlInfo> rv();
+        string rest = NatsHelper::trimUrl(url);
+        int pos = rest.find("://");
+        if (pos != -1) {
+            rv.scheme = rest.substr(0, pos).lwr();
+            if (rv.scheme.find("@") != -1) {
+                # user information before the scheme separator
+                rv.has_userinfo = True;
+            }
+            rest = rest.substr(pos + 3);
         }
-
-        # Parse userinfo
-        if (remaining =~ /@/) {
-            string userinfo = (remaining =~ x/^([^@]+)@/)[0];
-            remaining = regex_subst(remaining, "^[^@]+@", "");
-            if (userinfo =~ /:/) {
-                list<string> parts = userinfo.split(":");
-                result.username = parts[0];
-                result.password = parts[1];
+        int at = rest.rfind("@");
+        if (at != -1) {
+            rv.has_userinfo = True;
+            string userinfo = rest.substr(0, at);
+            int sep = userinfo.find(":");
+            if (sep == -1) {
+                rv.username = userinfo;
             } else {
-                result.username = userinfo;
+                if (sep) {
+                    rv.username = userinfo.substr(0, sep);
+                }
+                if (sep + 1 < userinfo.length()) {
+                    rv.password = userinfo.substr(sep + 1);
+                }
+            }
+            rest = rest.substr(at + 1);
+        }
+        int rb = rest.rfind("]");
+        int colon = rest.rfind(":");
+        if (colon != -1 && colon > rb) {
+            string port = rest.substr(colon + 1);
+            rest = rest.substr(0, colon);
+            int slash = port.find("/");
+            if (slash != -1) {
+                port = port.substr(0, slash);
+            }
+            if (port.val()) {
+                rv.port = port.toInt();
             }
         }
-
-        # Parse host:port
-        if (remaining =~ /:/) {
-            list<string> parts = remaining.split(":");
-            result.host = parts[0];
-            # Remove trailing path
-            string port_str = regex_subst(parts[1], "/.*", "");
-            result.port = int(port_str);
-        } else {
-            # Remove trailing path
-            result.host = regex_subst(remaining, "/.*", "");
+        if (rest.length() > 1 && rest.substr(0, 1) == "[" && rest.substr(-1) == "]") {
+            rest = rest.substr(1, rest.length() - 2);
         }
-
-        if (!result.host.val()) {
-            result.host = "localhost";
+        if (rest.val()) {
+            rv.host = rest;
         }
-
-        return result;
+        return rv;
     }
 
     #! Returns the client options for a connection to the given URL with the given authentication and TLS options
@@ -170,15 +185,12 @@ public class NatsHelper {
         @since NatsUtil 1.1
     */
     static hash<NatsConnectionOptions> getConnectionOptions(string url, *hash<auto> opts) {
-        bool tls;
-        *list<*string> m = (url =~ x/^([a-z][a-z0-9+.-]*):\/\/(.*)$/is);
-        if (m) {
-            string scheme = m[0].lwr();
-            if (scheme == "natss" || scheme == "tls") {
-                tls = True;
-                # the client library and its sandbox checks know the "tls" scheme
-                url = "tls://" + m[1];
-            }
+        hash<NatsUrlInfo> info = NatsHelper::parseUrl(url);
+        bool tls = NatsHelper::requiresTls(url);
+        if (tls) {
+            # the URL in the client options has the "tls" scheme
+            string str = NatsHelper::trimUrl(url);
+            url = "tls://" + str.substr(str.find("://") + 3);
         }
 
         hash<NatsConnectionOptions> rv(<NatsConnectionOptions>{
@@ -216,13 +228,11 @@ public class NatsHelper {
             tls_opts.client_key = opts.ssl_key_path;
         }
         if (NatsHelper::verifyServer(opts.ssl_verify_cert)) {
-            # verify the host name also with a client library that does not verify it by default; a URL that names
-            # more than one server leaves the host names to the client library
-            if (url !~ /,/) {
-                *string host = parse_url(url).host;
-                if (host.val()) {
-                    tls_opts.expected_hostname = host;
-                }
+            # a client library that does not verify the host name of each server verifies only the expected host
+            # name, the same for every server; one that does verifies each server, also one that the cluster
+            # reports, for its own host
+            if (!NATS_FORCED_HOST_VERIFICATION) {
+                tls_opts.expected_hostname = info.host;
             }
         } else {
             tls_opts.skip_verify = True;
@@ -253,19 +263,41 @@ public class NatsHelper {
 %endif
     }
 
-    #! Returns the URL (or comma-separated list) with the user information of every server masked
-    /** The user information (a user name, a password or a token: everything before the last \c "@" of a server, as
-        the C client parses it) is replaced with \c "<masked>"; the scheme, host and port are kept, as in the error
-        messages of the binary module
+    #! Returns the URL with its user information masked
+    /** The user information (a user name, a password or a token: everything before the last \c "@", as the C client
+        parses it, also an empty user name or one with a comma) is replaced with \c "<masked>"; the scheme, host and
+        port are kept, as in the error messages of the binary module.  A URL is one server, as the C client takes it:
+        a comma does not separate servers.
 
         @since NatsUtil 1.1
     */
     static string getSafeUrl(string url) {
-        list<string> rv = ();
-        foreach string entry in (url.split(",")) {
-            rv += regex_subst(entry, "^((?:[^@]*?://)?).*@", "$1<masked>@", RE_DotAll);
+        string str = NatsHelper::trimUrl(url);
+        int at = str.rfind("@");
+        if (at == -1) {
+            return str;
         }
-        return rv.join(",");
+        int pos = str.find("://");
+        if (pos != -1 && str.find("@") > pos) {
+            return str.substr(0, pos + 3) + "<masked>@" + str.substr(at + 1);
+        }
+        # no scheme, or user information before the scheme separator
+        return "<masked>@" + str.substr(at + 1);
+    }
+
+    #! Returns True if the NATS URL has the \c tls or \c natss scheme, in any case (see @ref parseUrl())
+    /** The binary module uses the same rule to require TLS for a URL
+
+        @since NatsUtil 1.1
+    */
+    static bool requiresTls(string url) {
+        string scheme = NatsHelper::parseUrl(url).scheme;
+        return scheme == "tls" || scheme == "natss";
+    }
+
+    #! Returns the URL without the white space around it, as the C client trims it
+    private static string trimUrl(string url) {
+        return regex_subst(url, "^\\s+|\\s+$", "", RE_Global);
     }
 
     public {

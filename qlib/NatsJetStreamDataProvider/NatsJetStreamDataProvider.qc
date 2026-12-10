@@ -69,6 +69,7 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                 "type": AbstractDataProviderTypeMap."string",
                 "desc": "Token for NATS token-based authentication.\n\n"
                     "Mutually exclusive with `username`/`password` authentication.",
+                "sensitive": True,
             },
             "username": <DataProviderOptionInfo>{
                 "display_name": "Username",

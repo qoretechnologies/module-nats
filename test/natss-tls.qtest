@@ -119,6 +119,7 @@ public class NatssTlsTest inherits QUnit::Test {
         addTestCase("raw connection: only the TLS handshake sent before TLS", \rawHandshakeFirstTest());
         addTestCase("raw connection: verified TLS server", \rawVerifiedServerTest());
         addTestCase("raw connection: sandbox check of TLS URLs", \rawSandboxTest());
+        addTestCase("TLS scheme rule of both modules", \tlsSchemeRuleTest());
         set_return_value(main());
     }
 
@@ -287,6 +288,17 @@ public class NatssTlsTest inherits QUnit::Test {
         assertEq("hello over TLS", msg.data.toString());
     }
 
+    #! Checks the expected host name of client options
+    /** A client library that verifies the host name of each server needs none; otherwise it is the host of the URL
+    */
+    private checkExpectedHost(string host, hash<NatsConnectionOptions> opts) {
+        if (NATS_FORCED_HOST_VERIFICATION) {
+            assertNothing(opts.tls.expected_hostname);
+        } else {
+            assertEq(host, opts.tls.expected_hostname);
+        }
+    }
+
     #! The client options of TLS URLs require TLS and verify the server as the options say
     clientOptionsTest() {
         hash<NatsConnectionOptions> opts = NatsHelper::getConnectionOptions("natss://127.0.0.1:4443",
@@ -294,18 +306,18 @@ public class NatssTlsTest inherits QUnit::Test {
         assertEq("tls://127.0.0.1:4443", opts.url);
         assertEq(token, opts.token);
         assertEq("/ca.pem", opts.tls.ca_cert);
-        assertEq("127.0.0.1", opts.tls.expected_hostname);
+        checkExpectedHost("127.0.0.1", opts);
         assertNothing(opts.tls.skip_verify);
 
         # the scheme is not case sensitive; the host name of the URL is verified
         opts = NatsHelper::getConnectionOptions("NATSS://user:pw@Nats.Example:4443");
         assertEq("tls://user:pw@Nats.Example:4443", opts.url);
-        assertEq("Nats.Example", opts.tls.expected_hostname);
+        checkExpectedHost("Nats.Example", opts);
         assertNothing(opts.tls.ca_cert);
 
         opts = NatsHelper::getConnectionOptions("tls://nats.example", {"ssl_verify_cert": True});
         assertEq("tls://nats.example", opts.url);
-        assertEq("nats.example", opts.tls.expected_hostname);
+        checkExpectedHost("nats.example", opts);
         assertNothing(opts.tls.skip_verify);
 
         # verification turned off explicitly
@@ -319,11 +331,10 @@ public class NatssTlsTest inherits QUnit::Test {
         assertEq("/c.pem", opts.tls.client_cert);
         assertEq("/k.pem", opts.tls.client_key);
 
-        # more than one server: the client library verifies each server's host name
-        opts = NatsHelper::getConnectionOptions("natss://a.example:4222,tls://b.example:4222");
-        assertEq("tls://a.example:4222,tls://b.example:4222", opts.url);
-        assertNothing(opts.tls.expected_hostname);
-        assertNothing(opts.tls.skip_verify);
+        # an IPv6 address: the host name is the address without its brackets
+        opts = NatsHelper::getConnectionOptions("natss://u:p@[::1]:4443");
+        assertEq("tls://u:p@[::1]:4443", opts.url);
+        checkExpectedHost("::1", opts);
 
         # URLs without TLS have no TLS options
         foreach string url in ("nats://127.0.0.1:4222", "127.0.0.1:4222") {
@@ -342,7 +353,7 @@ public class NatssTlsTest inherits QUnit::Test {
         # an explicit setting wins over the process-wide mode
         opts = NatsHelper::getConnectionOptions("natss://nats.example", {"ssl_verify_cert": True});
         assertNothing(opts.tls.skip_verify);
-        assertEq("nats.example", opts.tls.expected_hostname);
+        checkExpectedHost("nats.example", opts);
         # a CA alone does not turn verification on under the tolerant mode, as with the other TLS connections
         opts = NatsHelper::getConnectionOptions("natss://nats.example", {"ssl_ca_file": "/ca.pem"});
         assertTrue(opts.tls.skip_verify);
@@ -783,6 +794,29 @@ public class NatssTlsTest inherits QUnit::Test {
                 assertThrows("NATS-CONNECTION-ERROR", \rawConnect(), (form, sprintf("%s://127.0.0.1:%d", scheme,
                     other.port)), sprintf("%s URL as %s, certificate for another host", scheme, form));
             }
+            # also of every server of the servers option
+            assertThrows("NATS-CONNECTION-ERROR", sub () {
+                NatsConnection conn(<NatsConnectionOptions>{
+                    "servers": (sprintf("%s://127.0.0.1:%d", scheme, other.port),),
+                    "token": token,
+                });
+                conn.close();
+            }, NOTHING, scheme + " servers, certificate for another host");
+
+            # servers of different hosts: a client library that verifies the host name of each server verifies each
+            # for its own host; any other cannot verify them, and the connection is refused
+            list<string> mixed = (sprintf("%s://127.0.0.1:%d", scheme, server.port),
+                sprintf("%s://localhost:%d", scheme, server.port));
+            if (NATS_FORCED_HOST_VERIFICATION) {
+                NatsConnection conn(<NatsConnectionOptions>{"servers": mixed, "token": token});
+                on_exit conn.close();
+                roundTrip(conn);
+            } else {
+                assertThrows("NATS-TLS-ERROR", sub () {
+                    NatsConnection conn(<NatsConnectionOptions>{"servers": mixed, "token": token});
+                    conn.close();
+                }, NOTHING, scheme + " servers of different hosts");
+            }
         }
         unsetenv("SSL_CERT_FILE");
 
@@ -810,6 +844,52 @@ public class NatssTlsTest inherits QUnit::Test {
             roundTrip(conn);
         }
 %endif
+    }
+
+    #! The URL forms of the TLS scheme rule and if they require TLS; %d is the port
+    const TlsSchemeCases = (
+        ("natss://127.0.0.1:%d", True),
+        ("NATSS://127.0.0.1:%d", True),
+        ("Tls://127.0.0.1:%d", True),
+        (" natss://127.0.0.1:%d", True),
+        ("\tTLS://127.0.0.1:%d \n", True),
+        ("natss://u:p@127.0.0.1:%d", True),
+        ("nats://127.0.0.1:%d", False),
+        (" nats://127.0.0.1:%d", False),
+        ("127.0.0.1:%d", False),
+        # the scheme of the client is what precedes the first "://", here with user information
+        ("u:p@natss://127.0.0.1:%d", False),
+    );
+
+    #! The user modules and the binary module decide if a URL requires TLS with the same rule
+    /** The binary module's decision shows in what it sends to a server that does not offer TLS: nothing with TLS,
+        the CONNECT command without
+    */
+    tlsSchemeRuleTest() {
+        foreach list<auto> c in (TlsSchemeCases) {
+            string url = sprintf(c[0], 4222);
+            bool tls = c[1];
+            assertEq(tls, NatsHelper::requiresTls(url), url);
+            assertEq(tls, exists NatsHelper::getConnectionOptions(url).tls, url);
+
+            hash<auto> rec = recordClient(False, sub (string listener_url) {
+                int port = parse_url(listener_url).port;
+                NatsConnection conn(<NatsConnectionOptions>{
+                    "url": sprintf(c[0], port),
+                    "connect_timeout_ms": 1000,
+                    "max_reconnect": 0,
+                });
+                conn.close();
+            });
+            assertTrue(rec.accepted, url);
+            assertEq("NATS-CONNECTION-ERROR", rec.err, url);
+            string sent = binary_to_string(rec.data, "ISO-8859-1");
+            if (tls) {
+                assertEq(0, rec.data.size(), url);
+            } else {
+                assertNeq(-1, sent.find("CONNECT"), url);
+            }
+        }
     }
 
     #! returns a sandboxed Program whose network policy allows only the given port
@@ -852,15 +932,15 @@ public class NatssTlsTest inherits QUnit::Test {
                 assertTrue(rec.data.size() > 0, desc);
                 assertEq(0x16, rec.data[0], desc);
 
-                # every server is checked, also one after an allowed server: of the servers option, and of a
-                # comma-separated URL list, which the check refuses for any server that the policy denies
+                # the check sees the host and port that the client connects to: after the last "@" of a URL, also
+                # if the user information looks like an allowed port; every server of the servers option is checked,
+                # also one after an allowed server
                 string allowed_url = sprintf("%s://127.0.0.1:%d", scheme, denied_port + 1);
-                string denied_url = sprintf("%s://127.0.0.1:%d", scheme, denied_port);
-                string list = allowed_url + ", " + denied_url;
+                string denied_url = sprintf("%s://u:%d@x@127.0.0.1:%d", scheme, denied_port + 1, denied_port);
                 Program p = getSandboxed(denied_port + 1);
                 auto arg = form == "url"
-                    ? list
-                    : (form == "hash" ? {"url": list} : {"servers": (allowed_url, denied_url)});
+                    ? denied_url
+                    : (form == "hash" ? {"url": denied_url} : {"servers": (allowed_url, denied_url)});
                 try {
                     p.callFunction("run", connect, arg);
                     assertTrue(False, desc + ": the denied server of the list is refused");
@@ -869,6 +949,13 @@ public class NatssTlsTest inherits QUnit::Test {
                     assertEq(sprintf("access to host '127.0.0.1:%d' is not allowed by the network security policy",
                         denied_port), ex.desc, desc);
                 }
+
+                # a URL is one server, as the client takes it: a comma-separated list in a URL is not a server
+                # that the policy allows
+                arg = form == "servers"
+                    ? {"servers": (allowed_url + "," + allowed_url,)}
+                    : (form == "hash" ? {"url": allowed_url + "," + allowed_url} : allowed_url + "," + allowed_url);
+                assertThrows("NATS-CONNECTION-ERROR", \p.callFunction(), ("run", connect, arg), desc + ": list");
             }
         }
     }

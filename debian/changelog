@@ -1,3 +1,10 @@
+qore-nats-module (1.1.0-0qore1~ubuntu26.04) UNRELEASED; urgency=medium
+
+  * Version 1.1.0: security fixes of TLS URLs and of credentials in URLs
+    (qoretechnologies/qore#9169).
+
+ -- David Nichols <david@qore.org>  Thu, 10 Dec 2026 12:00:00 +0000
+
 qore-nats-module (1.0.0~git20260930.1-0qore2~ubuntu26.04) UNRELEASED; urgency=medium
 
   * Include the distribution's system binary paths when running broker tests

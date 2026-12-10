@@ -140,6 +140,10 @@ client.subscribe("events.>", sub (hash<NatsMsgInfo> msg) {
       (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
     - added @ref Nats::NatsHelper::getSafeUrl() "NatsHelper::getSafeUrl()", which masks the user information of a
       URL for messages (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - added @ref Nats::NatsHelper::requiresTls() "NatsHelper::requiresTls()";
+      @ref Nats::NatsHelper::parseUrl() "NatsHelper::parseUrl()" parses a URL as the NATS C client does (any scheme,
+      in lower case; the user information up to the last \c "@"; IPv6 addresses) and sets the new \c has_userinfo
+      key (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 
     @section natsutil_v1_0 NatsUtil Module Version 1.0
     - initial release

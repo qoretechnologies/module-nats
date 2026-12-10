@@ -18,6 +18,22 @@
 NatsConnection conn("natss://nats.example.com:4222");
     @endcode
 
+    The \c url option and each server of the \c servers option are one URL each, as the NATS C client takes them: a
+    comma does not separate servers in a URL (give several servers with the \c servers option).  The scheme is what
+    precedes the first \c "://", in any case, and white space around the URL is ignored; a URL without a scheme
+    uses \c nats.  The NatsUtil module (@ref Nats::NatsHelper::requiresTls() "NatsHelper::requiresTls()") and the
+    sandbox checks use the same rule.
+
+    The host name of each server is verified as follows, with the NATS C client library that the module uses
+    (@ref Qore::Nats::NATS_FORCED_HOST_VERIFICATION "NATS_FORCED_HOST_VERIFICATION"):
+    - a library that verifies the host name of each server (the bundled library, or an installed one if the module
+      is built with the \c NATS_SYSTEM_LIBRARY_VERIFIES_HOSTS CMake option) verifies each server for its own host,
+      also the servers that the cluster reports (discovered servers), which the client can reconnect to
+    - with any other library, the host of the configured servers is the expected host name of every server, also of
+      the discovered servers, so a discovered server whose certificate is for another host is refused; configured
+      servers with different hosts are refused with \c NATS-TLS-ERROR, as their names cannot be verified (give the
+      \c tls option with \c expected_hostname instead)
+
     @section natstls_options TLS Options
 
     The @ref Qore::Nats::NatsTlsOptions "NatsTlsOptions" hashdecl gives the TLS options explicitly; with it, TLS is

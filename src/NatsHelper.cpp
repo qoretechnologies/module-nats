@@ -228,95 +228,78 @@ QoreHashNode* nats_kv_entry_to_hash(kvEntry* entry, ExceptionSink* xsink) {
 
 static int check_nats_host_access(QoreSandboxManager* sm, const char* host, int port, ExceptionSink* xsink);
 
-std::vector<NatsServerUrl> nats_parse_server_urls(const char* url) {
-    std::vector<NatsServerUrl> rv;
-    const char* p = url;
-    while (true) {
-        const char* comma = strchr(p, ',');
-        std::string entry = comma ? std::string(p, comma - p) : std::string(p);
-        // the C client ignores the spaces around the servers of a list
-        size_t start = entry.find_first_not_of(" \t");
-        if (start != std::string::npos) {
-            size_t end = entry.find_last_not_of(" \t");
-            entry = entry.substr(start, end - start + 1);
-
-            NatsServerUrl srv;
-            size_t pos = entry.find("://");
-            if (pos != std::string::npos) {
-                srv.scheme = entry.substr(0, pos);
-                std::transform(srv.scheme.begin(), srv.scheme.end(), srv.scheme.begin(),
-                    [](unsigned char ch) { return std::tolower(ch); });
-                entry = entry.substr(pos + 3);
-            }
-            // the host and port as the C client parses them (natsUrl_Create()): the user information ends at the
-            // last '@', the port starts after the last ':' after the end of an IPv6 address, and a path follows the
-            // port
-            size_t at = entry.rfind('@');
-            if (at != std::string::npos) {
-                entry = entry.substr(at + 1);
-            }
-            size_t rb = entry.rfind(']');
-            size_t colon = entry.rfind(':');
-            if (colon != std::string::npos && (rb == std::string::npos || colon > rb)) {
-                std::string port = entry.substr(colon + 1);
-                entry.resize(colon);
-                size_t slash = port.find('/');
-                if (slash != std::string::npos) {
-                    port.resize(slash);
-                }
-                if (!port.empty()) {
-                    srv.port = atoi(port.c_str());
-                }
-            }
-            // an IPv6 address is checked and resolved without its brackets
-            if (entry.size() > 1 && entry.front() == '[' && entry.back() == ']') {
-                entry = entry.substr(1, entry.size() - 2);
-            }
-            srv.host = entry.empty() ? std::string("localhost") : entry;
-            rv.push_back(std::move(srv));
-        }
-        if (!comma) {
-            break;
-        }
-        p = comma + 1;
+//! Returns the URL without the white space around it, as the C client trims it (nats_Trim())
+static std::string nats_trim_url(const char* url) {
+    const char* start = url;
+    while (*start && isspace((unsigned char)*start)) {
+        ++start;
     }
-    return rv;
+    const char* end = start + strlen(start);
+    while (end > start && isspace((unsigned char)end[-1])) {
+        --end;
+    }
+    return std::string(start, end - start);
+}
+
+NatsServerUrl nats_parse_url(const char* url) {
+    NatsServerUrl srv;
+    std::string str = nats_trim_url(url);
+    std::string rest = str;
+    size_t pos = str.find("://");
+    if (pos != std::string::npos) {
+        srv.scheme = str.substr(0, pos);
+        std::transform(srv.scheme.begin(), srv.scheme.end(), srv.scheme.begin(),
+            [](unsigned char ch) { return std::tolower(ch); });
+        rest = str.substr(pos + 3);
+        if (srv.scheme.find('@') != std::string::npos) {
+            // user information before the scheme separator
+            srv.has_userinfo = true;
+        }
+    }
+    // the user information ends at the last '@'
+    size_t at = rest.rfind('@');
+    if (at != std::string::npos) {
+        srv.has_userinfo = true;
+        rest = rest.substr(at + 1);
+    }
+    // the port follows the last ':' after the end of an IPv6 address; a path follows the port
+    size_t rb = rest.rfind(']');
+    size_t colon = rest.rfind(':');
+    if (colon != std::string::npos && (rb == std::string::npos || colon > rb)) {
+        std::string port = rest.substr(colon + 1);
+        rest.resize(colon);
+        size_t slash = port.find('/');
+        if (slash != std::string::npos) {
+            port.resize(slash);
+        }
+        if (!port.empty()) {
+            srv.port = atoi(port.c_str());
+        }
+    }
+    // an IPv6 address is checked and resolved without its brackets
+    if (rest.size() > 1 && rest.front() == '[' && rest.back() == ']') {
+        rest = rest.substr(1, rest.size() - 2);
+    }
+    srv.host = rest.empty() ? std::string("localhost") : rest;
+    return srv;
 }
 
 std::string nats_safe_url(const char* url) {
-    std::string rv;
-    const char* p = url;
-    while (true) {
-        const char* comma = strchr(p, ',');
-        std::string entry = comma ? std::string(p, comma - p) : std::string(p);
-        size_t start = entry.find("://");
-        start = (start == std::string::npos) ? 0 : start + 3;
-        if (start && entry.find('@') < start - 3) {
-            // a "scheme" with an '@' is user information
-            start = 0;
-        }
-        // the user information ends at the last '@', as the C client parses it (natsUrl_Create())
-        size_t at = entry.rfind('@');
-        if (at != std::string::npos && at >= start) {
-            entry.replace(start, at - start, "<masked>");
-        }
-        rv += entry;
-        if (!comma) {
-            break;
-        }
-        rv += ',';
-        p = comma + 1;
+    std::string str = nats_trim_url(url);
+    size_t at = str.rfind('@');
+    if (at == std::string::npos) {
+        return str;
     }
-    return rv;
+    size_t pos = str.find("://");
+    if (pos != std::string::npos && str.find('@') > pos) {
+        return str.substr(0, pos + 3) + "<masked>@" + str.substr(at + 1);
+    }
+    // no scheme, or user information before the scheme separator
+    return "<masked>@" + str.substr(at + 1);
 }
 
 bool nats_url_requires_tls(const char* url) {
-    for (const NatsServerUrl& srv : nats_parse_server_urls(url)) {
-        if (srv.requiresTls()) {
-            return true;
-        }
-    }
-    return false;
+    return nats_parse_url(url).requiresTls();
 }
 
 bool nats_global_tls_verify_tolerant(QoreProgram* pgm) {
@@ -355,13 +338,9 @@ int check_nats_network_access(const char* url, ExceptionSink* xsink) {
     }
     QoreSandboxManager* sm = smh.get();
 
-    // every server of a comma-separated list is checked
-    for (const NatsServerUrl& srv : nats_parse_server_urls(url)) {
-        if (!srv.host.empty() && check_nats_host_access(sm, srv.host.c_str(), srv.port, xsink)) {
-            return -1;
-        }
-    }
-    return 0;
+    // the host and port as the C client parses the URL
+    NatsServerUrl srv = nats_parse_url(url);
+    return check_nats_host_access(sm, srv.host.c_str(), srv.port, xsink);
 }
 
 static int check_nats_host_access(QoreSandboxManager* sm, const char* host, int port, ExceptionSink* xsink) {
