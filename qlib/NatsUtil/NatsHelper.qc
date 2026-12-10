@@ -253,9 +253,17 @@ public class NatsHelper {
 %endif
     }
 
-    #! Returns the URL without a password
-    private static string getSafeUrl(string url) {
-        return regex_subst(url, "^([^/]*//[^:@/]*):[^@/]*@", "$1:<masked>@");
+    #! Returns the URL (or comma-separated list) with the user information of every server masked
+    /** The user information (a user name, a password or a token: everything before the last \c "@" of a server, as
+        the C client parses it) is replaced with \c "<masked>"; the scheme, host and port are kept, as in the error
+        messages of the binary module
+    */
+    static string getSafeUrl(string url) {
+        list<string> rv = ();
+        foreach string entry in (url.split(",")) {
+            rv += regex_subst(entry, "^((?:[^@]*?://)?).*@", "$1<masked>@", RE_DotAll);
+        }
+        return rv.join(",");
     }
 
     public {

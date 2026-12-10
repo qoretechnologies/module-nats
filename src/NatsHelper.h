@@ -79,6 +79,16 @@ DLLLOCAL QoreHashNode* nats_msg_to_hash(natsMsg* msg, ExceptionSink* xsink);
 */
 DLLLOCAL int check_nats_network_access(const char* url, ExceptionSink* xsink);
 
+//! Returns the NATS URL (or comma-separated list) with the user information of every server masked
+/** The user information (a user name, a password or a token: everything before the last \c '@' of a server, as the
+    C client parses it) is replaced with \c "<masked>"; the scheme, host and port are kept.  Every error message that
+    names a URL uses it.
+
+    @param url the URL
+    @return the URL for error messages
+*/
+DLLLOCAL std::string nats_safe_url(const char* url);
+
 //! A server of a NATS URL
 struct NatsServerUrl {
     //! the scheme in lower case; empty if the URL has none

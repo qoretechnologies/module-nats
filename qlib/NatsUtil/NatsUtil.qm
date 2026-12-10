@@ -138,4 +138,6 @@ client.subscribe("events.>", sub (hash<NatsMsgInfo> msg) {
       client options for a URL: a \c natss:// or \c tls:// URL requires TLS and verifies the server under the
       \c ssl_verify_cert option or the process-wide TLS verification mode
       (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - added @ref Nats::NatsHelper::getSafeUrl() "NatsHelper::getSafeUrl()", which masks the user information of a
+      URL for messages (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 */

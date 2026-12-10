@@ -283,6 +283,33 @@ std::vector<NatsServerUrl> nats_parse_server_urls(const char* url) {
     return rv;
 }
 
+std::string nats_safe_url(const char* url) {
+    std::string rv;
+    const char* p = url;
+    while (true) {
+        const char* comma = strchr(p, ',');
+        std::string entry = comma ? std::string(p, comma - p) : std::string(p);
+        size_t start = entry.find("://");
+        start = (start == std::string::npos) ? 0 : start + 3;
+        if (start && entry.find('@') < start - 3) {
+            // a "scheme" with an '@' is user information
+            start = 0;
+        }
+        // the user information ends at the last '@', as the C client parses it (natsUrl_Create())
+        size_t at = entry.rfind('@');
+        if (at != std::string::npos && at >= start) {
+            entry.replace(start, at - start, "<masked>");
+        }
+        rv += entry;
+        if (!comma) {
+            break;
+        }
+        rv += ',';
+        p = comma + 1;
+    }
+    return rv;
+}
+
 bool nats_url_requires_tls(const char* url) {
     for (const NatsServerUrl& srv : nats_parse_server_urls(url)) {
         if (srv.requiresTls()) {

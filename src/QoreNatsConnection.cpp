@@ -50,7 +50,7 @@ QoreNatsConnection::QoreNatsConnection(const char* url, ExceptionSink* xsink) {
 
     s = natsOptions_SetURL(opts, url);
     if (s != NATS_OK) {
-        nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to set NATS URL '%s'", url);
+        nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to set NATS URL '%s'", nats_safe_url(url).c_str());
         return;
     }
 
@@ -131,7 +131,7 @@ void QoreNatsConnection::connect(const char* url, ExceptionSink* xsink) {
     }
     if (s != NATS_OK && !*xsink) {
         if (url) {
-            nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect to '%s'", url);
+            nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect to '%s'", nats_safe_url(url).c_str());
         } else {
             nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect");
         }
