@@ -14,6 +14,10 @@
       and verifies the server, also without the \c tls option, and the network check of sandboxed code applies to
       the host and port of such a URL (see @ref natstls_url,
       <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()" and
+      @ref Qore::Nats::NatsConnection::getDiscoveredServers() "NatsConnection::getDiscoveredServers()" return
+      \c tls:// URLs if the client requires TLS (see @ref natstls_url,
+      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
     - added @ref Qore::Nats::NATS_FORCED_HOST_VERIFICATION "NATS_FORCED_HOST_VERIFICATION" and the
       \c NATS_SYSTEM_LIBRARY_VERIFIES_HOSTS CMake option, which tell how the host names of TLS servers are verified
       (see @ref natstls_url, <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)

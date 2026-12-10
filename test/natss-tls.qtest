@@ -120,6 +120,7 @@ public class NatssTlsTest inherits QUnit::Test {
         addTestCase("raw connection: verified TLS server", \rawVerifiedServerTest());
         addTestCase("raw connection: sandbox check of TLS URLs", \rawSandboxTest());
         addTestCase("TLS scheme rule of both modules", \tlsSchemeRuleTest());
+        addTestCase("scheme of the servers of a TLS cluster", \clusterServersTest());
         set_return_value(main());
     }
 
@@ -844,6 +845,86 @@ public class NatssTlsTest inherits QUnit::Test {
             roundTrip(conn);
         }
 %endif
+    }
+
+    #! The server URLs of a connection to a TLS cluster have the tls scheme exactly if the client requires TLS
+    /** A second server joins the cluster after the client connected, so that the client learns of it from the
+        cluster (a discovered server); the discovered-servers callback tells when
+    */
+    clusterServersTest() {
+        if (cannotRun()) {
+            return;
+        }
+        *string cert_file = getenv("SSL_CERT_FILE");
+        on_exit {
+            if (exists cert_file) {
+                setenv("SSL_CERT_FILE", cert_file);
+            } else {
+                unsetenv("SSL_CERT_FILE");
+            }
+        }
+        # the default CA certificates of a connection without the tls option
+        setenv("SSL_CERT_FILE", ca_file);
+
+        # the client requires TLS: with a TLS URL, a TLS server, or the tls option
+        foreach string form in ("natss", "tls", "servers", "tls option") {
+            checkClusterServers(form, True, NatsConnection sub (int port, code on_discovered) {
+                hash<NatsConnectionOptions> opts = <NatsConnectionOptions>{
+                    "token": token,
+                    "on_discovered_servers": on_discovered,
+                };
+                switch (form) {
+                    case "natss": opts.url = sprintf("natss://127.0.0.1:%d", port); break;
+                    case "tls": opts.url = sprintf("TLS://127.0.0.1:%d", port); break;
+                    case "servers": opts.servers = (sprintf("natss://127.0.0.1:%d", port),); break;
+                    case "tls option":
+                        opts.url = sprintf("nats://127.0.0.1:%d", port);
+                        opts.tls = <NatsTlsOptions>{"ca_cert": ca_file};
+                        break;
+                }
+                return new NatsConnection(opts);
+            });
+        }
+
+        # the server requires TLS, and the client uses it without requiring it: it would connect to a server
+        # without TLS, so the servers keep the nats scheme
+        checkClusterServers("server-forced TLS", False, NatsConnection sub (int port, code on_discovered) {
+            return new NatsConnection(<NatsConnectionOptions>{
+                "url": sprintf("nats://127.0.0.1:%d", port),
+                "token": token,
+                "on_discovered_servers": on_discovered,
+            });
+        });
+    }
+
+    #! Connects to the first server of a new TLS cluster, adds a second server, and checks the server URLs
+    private checkClusterServers(string desc, bool tls, code connect) {
+        list<string> cluster = ("--cluster", "nats://127.0.0.1:-1", "--cluster_name", "natss-tls");
+        NatsTestServer s1 = startTlsServer("server", cluster);
+        on_exit s1.stop();
+        *list<*string> m = (s1.waitForLog("Listening for route connections on ") =~ x/:([0-9]+)$/);
+        assertTrue(exists m[0], desc + ": route port");
+
+        Queue discovered();
+        NatsConnection conn = connect(s1.port, sub () { discovered.push(True); });
+        on_exit conn.close();
+        # the connection uses TLS: the server requires it
+        roundTrip(conn);
+
+        string scheme = tls ? "tls" : "nats";
+        string url1 = sprintf("%s://127.0.0.1:%d", scheme, s1.port);
+        assertEq((url1,), conn.getServers(), desc);
+
+        NatsTestServer s2 = startTlsServer("server", cluster + ("--routes", sprintf("nats://127.0.0.1:%d", m[0])));
+        on_exit s2.stop();
+        # the cluster reports the new server to the client
+        discovered.get(30s);
+        string url2 = sprintf("%s://127.0.0.1:%d", scheme, s2.port);
+        assertEq((url2,), conn.getDiscoveredServers(), desc);
+        assertEq(sort((url1, url2)), sort(conn.getServers()), desc);
+        hash<NatsConnectionInfo> info = conn.getConnectionInfo();
+        assertEq(sort((url1, url2)), sort(info.servers), desc);
+        assertEq((url2,), info.discovered_servers, desc);
     }
 
     #! The URL forms of the TLS scheme rule and if they require TLS; %d is the port

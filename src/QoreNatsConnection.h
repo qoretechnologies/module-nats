@@ -206,6 +206,8 @@ private:
     bool no_randomize = false;
     //! true if user information was configured: in a server URL, or with the token, username or password options
     bool has_userinfo = false;
+    //! true if the module required TLS (the tls option, or a TLS URL); the server URLs then have the tls scheme
+    bool module_tls = false;
 
     //! The replies to the requests of the connection, shared with the callback of the reply subscription
     struct ReplyMux {

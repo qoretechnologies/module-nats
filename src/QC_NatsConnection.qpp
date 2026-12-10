@@ -459,9 +459,14 @@ hash<NatsConnectionStats> NatsConnection::getStats() [flags=RET_VALUE_ONLY] {
 //! Returns the list of known server URLs
 /** @return a list of server URL strings
 
+    The scheme of each URL is \c tls:// if the client requires TLS: with the \c tls option, or a \c tls:// or
+    \c natss:// URL or server (see @ref natstls_url); then TLS is guaranteed for every server, also a discovered
+    one.  Otherwise it is \c nats://, also if the server requires TLS and the connection uses it: the scheme never
+    claims TLS that the client does not guarantee.  The URLs carry no user information.
+
     @throw NATS-CONNECTION-ERROR if not connected
 
-    @since %nats 1.0
+    @since %nats 1.0; the \c tls:// scheme since %nats 1.1
 */
 list<string> NatsConnection::getServers() [flags=RET_VALUE_ONLY] {
     return conn->getServers(xsink);
@@ -470,9 +475,14 @@ list<string> NatsConnection::getServers() [flags=RET_VALUE_ONLY] {
 //! Returns the list of discovered server URLs from cluster gossip
 /** @return a list of discovered server URL strings
 
+    The scheme of each URL is \c tls:// if the client requires TLS: with the \c tls option, or a \c tls:// or
+    \c natss:// URL or server (see @ref natstls_url); then TLS is guaranteed for every server, also a discovered
+    one.  Otherwise it is \c nats://, also if the server requires TLS and the connection uses it: the scheme never
+    claims TLS that the client does not guarantee.  The URLs carry no user information.
+
     @throw NATS-CONNECTION-ERROR if not connected
 
-    @since %nats 1.0
+    @since %nats 1.0; the \c tls:// scheme since %nats 1.1
 */
 list<string> NatsConnection::getDiscoveredServers() [flags=RET_VALUE_ONLY] {
     return conn->getDiscoveredServers(xsink);

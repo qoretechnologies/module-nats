@@ -636,10 +636,10 @@ hashdecl Qore::Nats::NatsConnectionInfo {
     //! Number of bytes buffered for write
     int buffered;
 
-    //! List of known server URLs
+    //! List of known server URLs; with the scheme of @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()"
     *list<string> servers;
 
-    //! List of discovered server URLs (from cluster gossip)
+    //! List of discovered server URLs (from cluster gossip); with the scheme of @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()"
     *list<string> discovered_servers;
 
     //! Connection statistics
