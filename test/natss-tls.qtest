@@ -943,6 +943,13 @@ public class NatssTlsTest inherits QUnit::Test {
         ("Tls://127.0.0.1:%d", True),
         (" natss://127.0.0.1:%d", True),
         ("\tTLS://127.0.0.1:%d \n", True),
+        # every character that the client takes as white space
+        ("\nnatss://127.0.0.1:%d", True),
+        ("\r\nnatss://127.0.0.1:%d", True),
+        ("\rtls://127.0.0.1:%d", True),
+        (chr(11) + "natss://127.0.0.1:%d", True),
+        (chr(12) + "tls://127.0.0.1:%d" + chr(11), True),
+        ("\nnats://127.0.0.1:%d", False),
         ("natss://u:p@127.0.0.1:%d", True),
         ("nats://127.0.0.1:%d", False),
         (" nats://127.0.0.1:%d", False),

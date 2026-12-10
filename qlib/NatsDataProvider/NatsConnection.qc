@@ -117,8 +117,10 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
 
     #! Returns information about the connection
     /** Without the \c with_passwords option, the user information of the URL is masked in \c url (see
-        getShownUrl()), and a token in the user name position (a user name without a password) is removed from
-        \c url_hash, as a password is
+        getSafeUrl(hash)), a token in the user name position (a user name without a password) is removed from
+        \c url_hash, as a password is, and the \c protocol of \c url_hash is masked if it holds user information
+        (given before the scheme separator); getInfoAsData(), getExtendedInfo() and getExtendedInfoAsData() give the
+        same
 
         @since NatsDataProvider 1.1
     */
@@ -129,31 +131,69 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
                 # the user name alone is a token
                 delete h.url_hash.username;
             }
+            if (h.url_hash.protocol =~ /@/) {
+                # user information before the scheme separator
+                h.url_hash.protocol = "<masked>";
+            }
         }
         return h;
     }
 
-    #! Raises the error of a connection that does not support the polling API, with the safe URL
-    Qore::AbstractPollOperation startPollConnect(*Logger::LoggerInterface logger) {
-        throw "UNSUPPORTED", sprintf("connection %y (%s) does not support the polling API", name, getSafeUrl());
+    #! Parses the URL of the connection
+    /** An error is raised with the URL with its user information masked (see getSafeUrl(hash)), and without the
+        original message if it shows the user information
+
+        @throw PARSE-URL-ERROR the URL cannot be parsed
+
+        @since NatsDataProvider 1.1
+    */
+    private hash<auto> parseUrl(string url) {
+        try {
+            return AbstractConnectionWithInfo::parseUrl(url);
+        } catch (hash<ExceptionInfo> ex) {
+            string safe = NatsHelper::getSafeUrl(url);
+            string desc = replace(ex.desc, url, safe);
+            if (NatsConnectionProvider::showsUserInfo(desc, url)) {
+                desc = "the URL cannot be parsed";
+            }
+            throw ex.err, desc.find(safe) != -1 ? desc : sprintf("%s (URL: %s)", desc, safe);
+        }
     }
 
-    #! Raises the error of a connection that does not support the async request API, with the safe URL
-    Qore::AbstractPollOperation startPollRequest(string method, string path, auto body, *hash<auto> headers,
-            *Logger::LoggerInterface logger) {
-        throw "UNSUPPORTED", sprintf("connection %y (%s) does not support the async request API", name,
-            getSafeUrl());
+    #! Returns True if the text shows any part of the user information of the URL, in any case
+    /** The user information is what precedes the last \c "@" (after the scheme separator if the \c "@" follows it),
+        and its parts are separated by \c ":" and \c "@"; a short part can match other text, which then makes the
+        message less specific, never less safe
+    */
+    private static bool showsUserInfo(string text, string url) {
+        string str = trim(url);
+        int at = str.rfind("@");
+        if (at == -1) {
+            return False;
+        }
+        int pos = str.find("://");
+        string userinfo = (pos != -1 && str.find("@") > pos) ? str.substr(pos + 3, at - pos - 3) : str.substr(0, at);
+        string lwr = text.lwr();
+        foreach string part in (userinfo.split(":")) {
+            foreach string piece in (part.split("@")) {
+                if (piece.val() && lwr.find(piece.lwr()) != -1) {
+                    return True;
+                }
+            }
+        }
+        return False;
     }
 
-    #! Returns the URL that the connection shows, with its user information masked
-    /** Used for getSafeUrl(), the \c url of the information and the ping results; the user information of a NATS URL
-        is masked whole, as a user name alone, as in \c nats://TOKEN@host, is a token for the NATS client
+    #! Returns the safe URL of the connection, with its user information masked
+    /** The base class makes the \c safe_url member with this method, which getSafeUrl(), the \c url of the
+        information, the ping results and the errors of the connection show; the user information of a NATS URL is
+        masked whole, as a user name alone, as in \c nats://TOKEN@host, is a token for the NATS client
 
         @see @ref Nats::NatsHelper::getSafeUrl() "NatsHelper::getSafeUrl()"
 
         @since NatsDataProvider 1.1
     */
-    private string getShownUrl() {
+    private string getSafeUrl(hash<auto> urlh) {
         return NatsHelper::getSafeUrl(url);
     }
 

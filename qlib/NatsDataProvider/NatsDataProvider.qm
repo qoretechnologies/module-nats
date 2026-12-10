@@ -238,8 +238,10 @@ module NatsDataProvider {
       that names it, and the \c token option is sensitive
       (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
     - the NATS connections no longer show a token given in the user name position of their URL: the user
-      information is masked in the safe URL, the information and the ping results of the connection, and a token is
-      not in its \c url_hash; the module requires ConnectionProvider 3.1 or later
+      information is masked in the safe URL (the \c safe_url member and everything that shows it: the information,
+      the ping results and the errors of the connection, also for a URL that cannot be parsed), and its
+      \c url_hash has no token and no user information given before the scheme; the module requires
+      ConnectionProvider 3.1 or later
       (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 
     @section natsdataprovider_v1_0 NatsDataProvider Module Version 1.0
