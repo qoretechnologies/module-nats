@@ -4,8 +4,24 @@
 
     @tableofcontents
 
-    The module supports TLS-encrypted connections using the @ref Qore::Nats::NatsTlsOptions
-    "NatsTlsOptions" hashdecl.
+    @section natstls_url TLS URLs
+
+    A @ref Qore::Nats::NatsConnection "NatsConnection" whose URL, or any server of its \c servers option, has the
+    \c tls:// or \c natss:// scheme always uses TLS, also without the \c tls option: it never falls back to a
+    connection without TLS, and sends nothing to a server that does not support TLS.  Without the \c tls option, the
+    server's certificate is verified with the default CA certificates of OpenSSL (which the \c SSL_CERT_FILE and
+    \c SSL_CERT_DIR environment variables can set) and must be valid for the host of the server, unless the
+    process-wide TLS verification mode of %Qore is \c TlsVerifyMode::Tolerant, with which the server is not
+    verified.
+
+    @code{.py}
+NatsConnection conn("natss://nats.example.com:4222");
+    @endcode
+
+    @section natstls_options TLS Options
+
+    The @ref Qore::Nats::NatsTlsOptions "NatsTlsOptions" hashdecl gives the TLS options explicitly; with it, TLS is
+    used for any URL, and the server is verified unless \c skip_verify is set, whatever the process-wide mode.
 
     @code{.py}
 NatsConnection conn(<NatsConnectionOptions>{
@@ -17,6 +33,8 @@ NatsConnection conn(<NatsConnectionOptions>{
     },
 });
     @endcode
+
+    @section natstls_providers Connections and Data Providers
 
     The \c natss connections and the data providers with a \c natss:// or \c tls:// URL set the TLS options
     themselves, and verify the server under the \c ssl_verify_cert option or the process-wide TLS verification mode

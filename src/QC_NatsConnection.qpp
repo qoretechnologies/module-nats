@@ -57,7 +57,8 @@ NatsConnection conn(<NatsConnectionOptions>{
 qclass NatsConnection [arg=QoreNatsConnection* conn; ns=Qore::Nats; dom=NETWORK];
 
 //! Creates a NatsConnection from a URL string
-/** @param url the NATS server URL (e.g., \c "nats://localhost:4222")
+/** @param url the NATS server URL (e.g., \c "nats://localhost:4222"); a \c tls:// or \c natss:// URL requires TLS
+    and the server is verified (see @ref natstls_url)
 
     @throw NATS-CONNECTION-ERROR if the connection cannot be established
 

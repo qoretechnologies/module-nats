@@ -32,6 +32,8 @@
 #include <cstdarg>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <vector>
 
 //! Raise a Qore exception from a natsStatus error code
 /** @param xsink the exception sink
@@ -69,11 +71,43 @@ DLLLOCAL void nats_micro_error(ExceptionSink* xsink, const char* err, microError
 DLLLOCAL QoreHashNode* nats_msg_to_hash(natsMsg* msg, ExceptionSink* xsink);
 
 //! Check sandbox network access for a NATS URL
-/** @param url the NATS server URL (nats://host:port or tls://host:port)
+/** @param url the NATS server URL (\c nats://host:port, \c natss://host:port, \c tls://host:port or host:port), or
+    a comma-separated list of them: every server is checked; the host and port are parsed as the C client parses
+    a URL
     @param xsink the exception sink
     @return 0 on success, -1 if access was denied
 */
 DLLLOCAL int check_nats_network_access(const char* url, ExceptionSink* xsink);
+
+//! A server of a NATS URL
+struct NatsServerUrl {
+    //! the scheme in lower case; empty if the URL has none
+    std::string scheme;
+    //! the host name or address (an IPv6 address without its brackets)
+    std::string host;
+    //! the port
+    int port = 4222;
+
+    //! Returns true if the scheme requires TLS (\c tls or \c natss)
+    DLLLOCAL bool requiresTls() const {
+        return scheme == "tls" || scheme == "natss";
+    }
+};
+
+//! Parses a NATS URL or a comma-separated list of them into its servers
+DLLLOCAL std::vector<NatsServerUrl> nats_parse_server_urls(const char* url);
+
+//! Returns true if any server of the NATS URL (or comma-separated list) has the \c tls or \c natss scheme
+DLLLOCAL bool nats_url_requires_tls(const char* url);
+
+//! Returns true if the process-wide TLS verification mode of %Qore is \c TlsVerifyMode::Tolerant
+/** The mode is read with \c Qore::get_global_tls_verify_mode() in the given Program (or the current Program if
+    \a pgm is nullptr); with a %Qore that has no process-wide mode, or a Program without the function, it returns
+    false, so that the server is verified
+
+    @param pgm the Program of the code that creates the connection, or nullptr for the current Program
+*/
+DLLLOCAL bool nats_global_tls_verify_tolerant(QoreProgram* pgm);
 
 //! Makes the TCP connections of a NATS connection under the network sandbox of the code that created it
 /** The NATS C client makes the first connection of a NATS connection on the thread that creates it, and every

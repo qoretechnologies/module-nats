@@ -64,6 +64,9 @@ unzip -o /tmp/nats-cli.zip -d /tmp
 cp /tmp/nats-${NATS_CLI_VERSION}-linux-${NATS_ARCH}/nats /usr/local/bin/
 chmod +x /usr/local/bin/nats
 
+# openssl creates the certificates of the TLS tests (test/natss-tls.qtest)
+which openssl || apk add --no-cache openssl
+
 # build module and install
 echo && echo "-- building module --"
 mkdir -p ${MODULE_SRC_DIR}/build

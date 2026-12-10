@@ -22,7 +22,8 @@
     FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-    TLS of natss:// connections and of data providers with TLS URLs (qoretechnologies/qore#9169)
+    TLS of natss:// connections, of data providers with TLS URLs and of Nats::NatsConnection objects with tls:// or
+    natss:// URLs (qoretechnologies/qore#9169)
 
     The connections require TLS, send nothing to a server before the TLS session is established, and verify the
     server's certificate as the other TLS connections of Qore do: with the CA certificates of the ssl_ca_file option,
@@ -49,6 +50,34 @@
 %endtry
 
 %exec-class NatssTlsTest
+
+#! the trusted code of the sandbox test: it creates raw connections
+const TrustedSource = "
+%requires nats
+
+Nats::NatsConnection sub connect_url(string url) {
+    return new Nats::NatsConnection(url);
+}
+
+Nats::NatsConnection sub connect_hash(hash<auto> opts) {
+    return new Nats::NatsConnection(cast<hash<Nats::NatsConnectionOptions>>(opts));
+}
+
+code sub get(string name) {
+    switch (name) {
+        case \"connect_url\": return \\connect_url();
+        case \"connect_hash\": return \\connect_hash();
+    }
+    throw \"UNKNOWN\", name;
+}
+";
+
+#! the sandboxed code of the sandbox test: it calls the trusted code
+const SandboxedSource = "
+auto sub run(code c, ...) {
+    return call_function_args(c, argv);
+}
+";
 
 public class NatssTlsTest inherits QUnit::Test {
     private {
@@ -86,6 +115,10 @@ public class NatssTlsTest inherits QUnit::Test {
         addTestCase("plaintext server", \plaintextServerTest());
         addTestCase("no credential sent to a server without TLS", \noCredentialWithoutTlsTest());
         addTestCase("no credential sent before the TLS handshake", \noCredentialBeforeTlsTest());
+        addTestCase("raw connection: nothing sent to a server without TLS", \rawNoTlsServerTest());
+        addTestCase("raw connection: only the TLS handshake sent before TLS", \rawHandshakeFirstTest());
+        addTestCase("raw connection: verified TLS server", \rawVerifiedServerTest());
+        addTestCase("raw connection: sandbox check of TLS URLs", \rawSandboxTest());
         set_return_value(main());
     }
 
@@ -134,6 +167,11 @@ public class NatssTlsTest inherits QUnit::Test {
     #! Skips the current test case if the servers cannot be run
     private bool cannotRun() {
         if (skip_reason) {
+            if (ENV.QORE_NATS_TEST_NO_SKIP) {
+                # the CI jobs set it: a test that does not run there is a failure, not a skip
+                throw "NATS-TEST-ERROR", sprintf("the test cannot run, and QORE_NATS_TEST_NO_SKIP is set: %s",
+                    skip_reason);
+            }
             testSkip(skip_reason);
             return True;
         }
@@ -633,6 +671,208 @@ public class NatssTlsTest inherits QUnit::Test {
         }
     }
 
+    #! The URL schemes that require TLS for a raw connection, as the C client accepts them
+    const RawTlsSchemes = ("natss", "tls", "NATSS", "TLS");
+
+    #! The ways a raw connection is given its server URL
+    const RawForms = ("string", "url", "servers", "list");
+
+    #! Creates a raw Nats::NatsConnection with no tls options and the token
+    /** @param form how the URL is given: \c string: the URL constructor with the token in the URL; \c url: the
+        \c url option; \c servers: the \c servers option; \c list: the \c servers option with a second server with
+        the plain \c nats scheme
+        @param url the URL
+    */
+    private NatsConnection rawConnect(string form, string url) {
+        switch (form) {
+            case "string":
+                return new NatsConnection(regex_subst(url, "://", "://" + token + "@"));
+            case "url":
+                return new NatsConnection(<NatsConnectionOptions>{"url": url, "token": token});
+            case "servers":
+                return new NatsConnection(<NatsConnectionOptions>{"servers": (url,), "token": token});
+            case "list":
+                return new NatsConnection(<NatsConnectionOptions>{"servers": (url, "nats://127.0.0.1:1"),
+                    "token": token, "no_randomize": True});
+        }
+        throw "NATS-TEST-ERROR", sprintf("unknown form %y", form);
+    }
+
+    #! A raw connection with a TLS URL and no tls options sends nothing to a server that does not offer TLS
+    rawNoTlsServerTest() {
+        foreach string scheme in (RawTlsSchemes) {
+            foreach string form in (RawForms) {
+                hash<auto> rec = recordClient(False, sub (string url) {
+                    NatsConnection conn = rawConnect(form, url);
+                    conn.close();
+                }, scheme);
+                string desc = sprintf("%s URL as %s", scheme, form);
+                assertTrue(rec.accepted, desc);
+                assertEq("NATS-CONNECTION-ERROR", rec.err, desc);
+                checkNoCredential(rec.data, desc);
+                # the client sent nothing at all
+                assertEq(0, rec.data.size(), desc);
+            }
+        }
+    }
+
+    #! A raw connection with a TLS URL and no tls options sends only the TLS handshake before TLS is established
+    rawHandshakeFirstTest() {
+        foreach string scheme in (RawTlsSchemes) {
+            foreach string form in (RawForms) {
+                hash<auto> rec = recordClient(True, sub (string url) {
+                    NatsConnection conn = rawConnect(form, url);
+                    conn.close();
+                }, scheme);
+                string desc = sprintf("%s URL as %s", scheme, form);
+                assertTrue(rec.accepted, desc);
+                assertEq("NATS-CONNECTION-ERROR", rec.err, desc);
+                checkNoCredential(rec.data, desc);
+                # the client started the TLS handshake: a TLS handshake record
+                assertTrue(rec.data.size() > 0, desc);
+                assertEq(0x16, rec.data[0], desc);
+            }
+        }
+    }
+
+    #! A raw connection with a TLS URL and no tls options verifies the server with the default CA certificates
+    /** The default CA certificates of OpenSSL are given with the \c SSL_CERT_FILE environment variable, which the C
+        client reads when TLS is enabled for the options
+    */
+    rawVerifiedServerTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server = startTlsServer("server");
+        on_exit server.stop();
+        NatsTestServer other = startTlsServer("otherhost");
+        on_exit other.stop();
+
+        *string cert_file = getenv("SSL_CERT_FILE");
+        on_exit {
+            if (exists cert_file) {
+                setenv("SSL_CERT_FILE", cert_file);
+            } else {
+                unsetenv("SSL_CERT_FILE");
+            }
+        }
+
+        foreach string scheme in ("natss", "tls") {
+            # the test CA is not a default CA: the server is not trusted
+            unsetenv("SSL_CERT_FILE");
+            foreach string form in ("string", "url") {
+                assertThrows("NATS-CONNECTION-ERROR", \rawConnect(), (form, sprintf("%s://127.0.0.1:%d", scheme,
+                    server.port)), sprintf("%s URL as %s, untrusted", scheme, form));
+            }
+
+            setenv("SSL_CERT_FILE", ca_file);
+            foreach string form in (RawForms) {
+                string url = sprintf("%s://127.0.0.1:%d", scheme, server.port);
+                NatsConnection conn;
+                if (form == "list") {
+                    # a list of two servers
+                    conn = new NatsConnection(<NatsConnectionOptions>{"servers": (url, url), "token": token});
+                } else {
+                    conn = rawConnect(form, url);
+                }
+                on_exit conn.close();
+                roundTrip(conn);
+            }
+            # the certificate of a server must be for its host
+            foreach string form in ("string", "url") {
+                assertThrows("NATS-CONNECTION-ERROR", \rawConnect(), (form, sprintf("%s://127.0.0.1:%d", scheme,
+                    other.port)), sprintf("%s URL as %s, certificate for another host", scheme, form));
+            }
+        }
+        unsetenv("SSL_CERT_FILE");
+
+        # a plain nats URL does not enable TLS
+        assertThrows("NATS-CONNECTION-ERROR", \rawConnect(), ("url", sprintf("nats://127.0.0.1:%d", server.port)));
+
+        # tls options apply as given
+        {
+            NatsConnection conn = new NatsConnection(<NatsConnectionOptions>{
+                "url": sprintf("natss://127.0.0.1:%d", server.port),
+                "token": token,
+                "tls": <NatsTlsOptions>{"ca_cert": ca_file},
+            });
+            on_exit conn.close();
+            roundTrip(conn);
+        }
+
+%ifdef HAVE_GLOBAL_TLS_VERIFY_MODE
+        # the process-wide mode decides if the server is verified
+        set_global_tls_verify_mode(TlsVerifyMode::Tolerant);
+        on_exit set_global_tls_verify_mode(TlsVerifyMode::Strict);
+        foreach string form in ("string", "url") {
+            NatsConnection conn = rawConnect(form, sprintf("natss://127.0.0.1:%d", server.port));
+            on_exit conn.close();
+            roundTrip(conn);
+        }
+%endif
+    }
+
+    #! returns a sandboxed Program whose network policy allows only the given port
+    private static Program getSandboxed(int port) {
+        Program p(PO_NEW_STYLE);
+        p.parse(SandboxedSource, "sandboxed");
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        sm.addNetworkAllowedPort(port, QSEC_NET_TCP);
+        p.setSandboxManager(sm);
+        return p;
+    }
+
+    #! The network check for sandboxed code sees the hosts and ports of TLS URLs and of every server of a list
+    rawSandboxTest() {
+        Program trusted(PO_NEW_STYLE);
+        trusted.parse(TrustedSource, "trusted");
+
+        # a port that the policy denies: a listener of its own, so that nothing else is reached
+        Socket denied();
+        denied.bind("127.0.0.1:0", True);
+        denied.listen();
+        on_exit denied.close();
+        int denied_port = denied.getSocketInfo().port;
+
+        foreach string scheme in ("natss", "tls") {
+            foreach string form in ("url", "hash", "servers") {
+                string desc = sprintf("%s URL as %s", scheme, form);
+                code connect = trusted.callFunction("get", form == "url" ? "connect_url" : "connect_hash");
+                hash<auto> rec = recordClient(True, sub (string url) {
+                    Program sandboxed = getSandboxed(parse_url(url).port);
+                    auto arg = form == "url"
+                        ? url
+                        : (form == "hash" ? {"url": url, "token": token} : {"servers": (url,), "token": token});
+                    sandboxed.callFunction("run", connect, arg);
+                }, scheme);
+                # the check allows the host and port of the URL: the client connected and started the handshake
+                assertTrue(rec.accepted, desc);
+                assertEq("NATS-CONNECTION-ERROR", rec.err, desc);
+                assertTrue(rec.data.size() > 0, desc);
+                assertEq(0x16, rec.data[0], desc);
+
+                # every server is checked, also one after an allowed server: of the servers option, and of a
+                # comma-separated URL list, which the check refuses for any server that the policy denies
+                string allowed_url = sprintf("%s://127.0.0.1:%d", scheme, denied_port + 1);
+                string denied_url = sprintf("%s://127.0.0.1:%d", scheme, denied_port);
+                string list = allowed_url + ", " + denied_url;
+                Program p = getSandboxed(denied_port + 1);
+                auto arg = form == "url"
+                    ? list
+                    : (form == "hash" ? {"url": list} : {"servers": (allowed_url, denied_url)});
+                try {
+                    p.callFunction("run", connect, arg);
+                    assertTrue(False, desc + ": the denied server of the list is refused");
+                } catch (hash<ExceptionInfo> ex) {
+                    assertEq("NATS-CONNECTION-ERROR", ex.err, desc);
+                    assertEq(sprintf("access to host '127.0.0.1:%d' is not allowed by the network security policy",
+                        denied_port), ex.desc, desc);
+                }
+            }
+        }
+    }
+
     #! Asserts that no credential and no NATS command is in the given data
     private checkNoCredential(binary data, string desc) {
         string str = binary_to_string(data, "ISO-8859-1");
@@ -647,10 +887,14 @@ public class NatssTlsTest inherits QUnit::Test {
         \a offer_tls is @ref True, offers TLS; it does not complete a TLS handshake, and reads until the client closes
         the connection
 
+        @param offer_tls if the listener offers TLS
+        @param client the client code; its argument is the URL of the listener
+        @param scheme the scheme of the URL
+
         @return a hash: \c accepted: if the client connected; \c data: the bytes received; \c err: the exception
         that the client raised
     */
-    private hash<auto> recordClient(bool offer_tls, code client) {
+    private hash<auto> recordClient(bool offer_tls, code client, string scheme = "natss") {
         Socket listener();
         listener.bind("127.0.0.1:0", True);
         listener.listen();
@@ -686,7 +930,7 @@ public class NatssTlsTest inherits QUnit::Test {
 
         *string err;
         try {
-            client(sprintf("natss://127.0.0.1:%d", port));
+            client(sprintf("%s://127.0.0.1:%d", scheme, port));
         } catch (hash<ExceptionInfo> ex) {
             err = ex.err;
         }

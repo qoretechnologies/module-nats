@@ -26,4 +26,8 @@
       \c ssl_verify_cert option or the process-wide TLS verification mode, with the new \c ssl_ca_file,
       \c ssl_cert_path and \c ssl_key_path options (see @ref natsdp_tls,
       <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - a @ref Qore::Nats::NatsConnection "NatsConnection" with a \c tls:// or \c natss:// server URL always uses TLS
+      and verifies the server, also without the \c tls option, and the network check of sandboxed code applies to
+      the host and port of such a URL (see @ref natstls_url,
+      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 */

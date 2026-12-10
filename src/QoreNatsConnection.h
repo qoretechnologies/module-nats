@@ -245,7 +245,26 @@ private:
     DLLLOCAL void closeIntern();
 
     //! Configure options from a hash
-    DLLLOCAL int configureOptions(const QoreHashNode* options, ExceptionSink* xsink);
+    /** @param options the options
+        @param pgm the Program of the code that creates the connection, for the process-wide TLS verification mode
+        @param xsink the exception sink
+    */
+    DLLLOCAL int configureOptions(const QoreHashNode* options, QoreProgram* pgm, ExceptionSink* xsink);
+
+    //! Requires TLS if a server URL has the \c tls or \c natss scheme; for a connection without \c tls options
+    /** The client then never connects without TLS; the server is verified unless the process-wide TLS verification
+        mode is \c TlsVerifyMode::Tolerant (see nats_global_tls_verify_tolerant()), and the host name of a single
+        server is verified also with a C client library built without forced host name verification
+
+        @param url the URL (or comma-separated list), or nullptr
+        @param servers the \c servers option, or nullptr
+        @param pgm the Program of the code that creates the connection, or nullptr for the current Program
+        @param xsink the exception sink
+
+        @return 0 for OK, -1 if an exception was raised
+    */
+    DLLLOCAL int setupImplicitTls(const char* url, const QoreListNode* servers, QoreProgram* pgm,
+            ExceptionSink* xsink);
 
     //! Installs the sandbox dialer if a sandbox governs the creating code; see NatsSandboxDialer
     DLLLOCAL int setupDialer(ExceptionSink* xsink);

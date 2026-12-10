@@ -165,6 +165,8 @@ hashdecl Qore::Nats::NatsTlsOptions {
 */
 hashdecl Qore::Nats::NatsConnectionOptions {
     //! NATS server URL (e.g., "nats://localhost:4222")
+    /** A \c tls:// or \c natss:// URL requires TLS, also without the \c tls option (see @ref natstls_url)
+    */
     *string url;
 
     //! Authentication token
@@ -182,7 +184,7 @@ hashdecl Qore::Nats::NatsConnectionOptions {
     //! Path to credentials file for authentication
     *string credentials;
 
-    //! TLS configuration
+    //! TLS configuration; TLS is used for any URL with it (see @ref natstls_options)
     *hash<Qore::Nats::NatsTlsOptions> tls;
 
     //! Connection name (for server monitoring)
@@ -207,6 +209,8 @@ hashdecl Qore::Nats::NatsConnectionOptions {
     *bool no_randomize;
 
     //! List of NATS server URLs for cluster connections
+    /** A \c tls:// or \c natss:// server URL requires TLS, also without the \c tls option (see @ref natstls_url)
+    */
     *list<string> servers;
 
     //! If True, the server will not echo messages back to the connection that published them

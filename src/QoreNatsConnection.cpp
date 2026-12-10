@@ -54,6 +54,11 @@ QoreNatsConnection::QoreNatsConnection(const char* url, ExceptionSink* xsink) {
         return;
     }
 
+    // a tls:// or natss:// URL requires TLS
+    if (setupImplicitTls(url, nullptr, nullptr, xsink)) {
+        return;
+    }
+
     if (setupDialer(xsink)) {
         return;
     }
@@ -70,7 +75,7 @@ QoreNatsConnection::QoreNatsConnection(const QoreHashNode* options, QoreProgram*
         return;
     }
 
-    if (configureOptions(options, xsink)) {
+    if (configureOptions(options, pgm, xsink)) {
         return;
     }
 
@@ -196,7 +201,56 @@ void NatsCallbackContext::release() {
     delete this;
 }
 
-int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionSink* xsink) {
+int QoreNatsConnection::setupImplicitTls(const char* url, const QoreListNode* servers, QoreProgram* pgm,
+        ExceptionSink* xsink) {
+    std::vector<NatsServerUrl> srvs;
+    if (url) {
+        srvs = nats_parse_server_urls(url);
+    }
+    if (servers) {
+        for (size_t i = 0, e = servers->size(); i < e; ++i) {
+            QoreValue sv = servers->retrieveEntry(i);
+            if (sv.getType() == NT_STRING) {
+                QoreStringValueHelper str(sv);
+                std::vector<NatsServerUrl> more = nats_parse_server_urls(str->c_str());
+                srvs.insert(srvs.end(), more.begin(), more.end());
+            }
+        }
+    }
+    bool tls = false;
+    for (const NatsServerUrl& srv : srvs) {
+        if (srv.requiresTls()) {
+            tls = true;
+            break;
+        }
+    }
+    if (!tls) {
+        return 0;
+    }
+
+    // the C client then refuses a server that does not support TLS before it sends anything
+    natsStatus s = natsOptions_SetSecure(opts, true);
+    if (s != NATS_OK) {
+        nats_error(xsink, "NATS-TLS-ERROR", s, "failed to enable TLS");
+        return -1;
+    }
+    if (nats_global_tls_verify_tolerant(pgm)) {
+        s = natsOptions_SkipServerVerification(opts, true);
+        if (s != NATS_OK) {
+            nats_error(xsink, "NATS-TLS-ERROR", s, "failed to set skip server verification");
+            return -1;
+        }
+    } else if (srvs.size() == 1 && !srvs[0].host.empty()) {
+        s = natsOptions_SetExpectedHostname(opts, srvs[0].host.c_str());
+        if (s != NATS_OK) {
+            nats_error(xsink, "NATS-TLS-ERROR", s, "failed to set expected hostname");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int QoreNatsConnection::configureOptions(const QoreHashNode* options, QoreProgram* pgm, ExceptionSink* xsink) {
     natsStatus s;
 
     // URL
@@ -615,6 +669,15 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
                     "failed to set TLS handshake first");
                 return -1;
             }
+        }
+    } else {
+        // without tls options, a tls:// or natss:// server URL requires TLS
+        QoreValue url_val = options->getKeyValue("url");
+        QoreValue servers_val = options->getKeyValue("servers");
+        QoreStringValueHelper url_str(url_val);
+        if (setupImplicitTls(url_val.getType() == NT_STRING ? url_str->c_str() : nullptr,
+                servers_val.getType() == NT_LIST ? servers_val.get<const QoreListNode>() : nullptr, pgm, xsink)) {
+            return -1;
         }
     }
 

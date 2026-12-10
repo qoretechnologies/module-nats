@@ -4,6 +4,8 @@ set -eo pipefail
 
 cd "$(dirname "$0")/../.."
 export QORE_MODULE_DIR="$PWD/build/qlib-qmod:$PWD/build:$PWD/qlib${QORE_MODULE_DIR:+:$QORE_MODULE_DIR}"
+# the TLS tests fail instead of skipping if they cannot run (no openssl command or process module)
+export QORE_NATS_TEST_NO_SKIP=1
 
 {
     test/docker_test/check-i18n.sh

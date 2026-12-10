@@ -27,6 +27,7 @@
 #include "NatsHelper.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -225,41 +226,98 @@ QoreHashNode* nats_kv_entry_to_hash(kvEntry* entry, ExceptionSink* xsink) {
     return h.release();
 }
 
-//! Parse a NATS URL into host and port
-/** Supports nats://host:port, tls://host:port, and host:port formats
-*/
-static int parse_nats_url(const char* url, QoreString& host, int& port) {
+static int check_nats_host_access(QoreSandboxManager* sm, const char* host, int port, ExceptionSink* xsink);
+
+std::vector<NatsServerUrl> nats_parse_server_urls(const char* url) {
+    std::vector<NatsServerUrl> rv;
     const char* p = url;
+    while (true) {
+        const char* comma = strchr(p, ',');
+        std::string entry = comma ? std::string(p, comma - p) : std::string(p);
+        // the C client ignores the spaces around the servers of a list
+        size_t start = entry.find_first_not_of(" \t");
+        if (start != std::string::npos) {
+            size_t end = entry.find_last_not_of(" \t");
+            entry = entry.substr(start, end - start + 1);
 
-    // Skip scheme
-    if (strncmp(p, "nats://", 7) == 0) {
-        p += 7;
-    } else if (strncmp(p, "tls://", 6) == 0) {
-        p += 6;
+            NatsServerUrl srv;
+            size_t pos = entry.find("://");
+            if (pos != std::string::npos) {
+                srv.scheme = entry.substr(0, pos);
+                std::transform(srv.scheme.begin(), srv.scheme.end(), srv.scheme.begin(),
+                    [](unsigned char ch) { return std::tolower(ch); });
+                entry = entry.substr(pos + 3);
+            }
+            // the host and port as the C client parses them (natsUrl_Create()): the user information ends at the
+            // last '@', the port starts after the last ':' after the end of an IPv6 address, and a path follows the
+            // port
+            size_t at = entry.rfind('@');
+            if (at != std::string::npos) {
+                entry = entry.substr(at + 1);
+            }
+            size_t rb = entry.rfind(']');
+            size_t colon = entry.rfind(':');
+            if (colon != std::string::npos && (rb == std::string::npos || colon > rb)) {
+                std::string port = entry.substr(colon + 1);
+                entry.resize(colon);
+                size_t slash = port.find('/');
+                if (slash != std::string::npos) {
+                    port.resize(slash);
+                }
+                if (!port.empty()) {
+                    srv.port = atoi(port.c_str());
+                }
+            }
+            // an IPv6 address is checked and resolved without its brackets
+            if (entry.size() > 1 && entry.front() == '[' && entry.back() == ']') {
+                entry = entry.substr(1, entry.size() - 2);
+            }
+            srv.host = entry.empty() ? std::string("localhost") : entry;
+            rv.push_back(std::move(srv));
+        }
+        if (!comma) {
+            break;
+        }
+        p = comma + 1;
     }
+    return rv;
+}
 
-    // Skip userinfo (user:password@)
-    const char* at = strchr(p, '@');
-    if (at) {
-        p = at + 1;
+bool nats_url_requires_tls(const char* url) {
+    for (const NatsServerUrl& srv : nats_parse_server_urls(url)) {
+        if (srv.requiresTls()) {
+            return true;
+        }
     }
+    return false;
+}
 
-    // Parse host:port
-    const char* colon = strrchr(p, ':');
-    if (colon) {
-        host.set(p, colon - p);
-        port = atoi(colon + 1);
-    } else {
-        host.set(p);
-        port = 4222;  // default NATS port
+bool nats_global_tls_verify_tolerant(QoreProgram* pgm) {
+    if (!pgm) {
+        pgm = getProgram();
+        if (!pgm) {
+            return false;
+        }
     }
-
-    // Remove trailing slash
-    if (host.size() > 0 && host[host.size() - 1] == '/') {
-        host.terminate(host.size() - 1);
+    // the process-wide TLS verification mode of Qore 3.0 and later; a Qore without it verifies, as does a Program
+    // that does not have the function
+    const QoreExternalFunction* f = pgm->findFunction("Qore::get_global_tls_verify_mode");
+    if (!f || !f->isBuiltin()) {
+        return false;
     }
-
-    return 0;
+    ExceptionSink xsink;
+    const QoreExternalVariant* variant = f->findVariant(type_vec_t(), &xsink);
+    if (!variant) {
+        xsink.clear();
+        return false;
+    }
+    ValueHolder mode(f->evalFunction(variant, nullptr, pgm, &xsink), &xsink);
+    if (xsink) {
+        xsink.clear();
+        return false;
+    }
+    // TlsVerifyMode::Tolerant
+    return mode->getAsBigInt() == 1;
 }
 
 int check_nats_network_access(const char* url, ExceptionSink* xsink) {
@@ -270,20 +328,22 @@ int check_nats_network_access(const char* url, ExceptionSink* xsink) {
     }
     QoreSandboxManager* sm = smh.get();
 
-    QoreString host;
-    int port;
-    parse_nats_url(url, host, port);
-
-    if (host.empty()) {
-        return 0;
+    // every server of a comma-separated list is checked
+    for (const NatsServerUrl& srv : nats_parse_server_urls(url)) {
+        if (!srv.host.empty() && check_nats_host_access(sm, srv.host.c_str(), srv.port, xsink)) {
+            return -1;
+        }
     }
+    return 0;
+}
 
+static int check_nats_host_access(QoreSandboxManager* sm, const char* host, int port, ExceptionSink* xsink) {
     // Check hostname policy before DNS resolution.  checkHostname() returns true when access is
     // ALLOWED, so the policy denies the connection when it returns false.
-    if (!sm->network().checkHostname(host.c_str(), port, QSEC_NET_TCP)) {
+    if (!sm->network().checkHostname(host, port, QSEC_NET_TCP)) {
         xsink->raiseException("NATS-CONNECTION-ERROR",
             "access to host '%s:%d' is not allowed by the network security policy",
-            host.c_str(), port);
+            host, port);
         return -1;
     }
 
@@ -294,10 +354,10 @@ int check_nats_network_access(const char* url, ExceptionSink* xsink) {
     hints.ai_socktype = SOCK_STREAM;
 
     struct addrinfo* res = nullptr;
-    int rv = getaddrinfo(host.c_str(), nullptr, &hints, &res);
+    int rv = getaddrinfo(host, nullptr, &hints, &res);
     if (rv != 0) {
         xsink->raiseException("NATS-CONNECTION-ERROR",
-            "cannot resolve hostname '%s': %s", host.c_str(), gai_strerror(rv));
+            "cannot resolve hostname '%s': %s", host, gai_strerror(rv));
         return -1;
     }
 
