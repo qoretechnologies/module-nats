@@ -52,12 +52,60 @@
           "message": "Připojení k serveru NATS"
         },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.desc": {
-          "source": "A TLS-encrypted connection to a NATS messaging server.\n\nProvides the same messaging capabilities as the plaintext connection with transport-layer encryption for secure communication.",
-          "message": "TLS šifrované připojení k serveru NATS.\n\nPoskytuje stejné možnosti zasílání zpráv jako nešifrované připojení s šifrováním na úrovni přenosu pro zabezpečenou komunikaci."
+          "source": "A TLS-encrypted connection to a NATS messaging server.\n\nProvides the same messaging capabilities as the plaintext connection with transport-layer encryption for secure communication.\n\nThe connection fails if TLS cannot be established, and nothing is sent to the server before the TLS session is established. The server's certificate is verified unless verification is turned off.",
+          "message": "TLS šifrované připojení k serveru NATS.\n\nPoskytuje stejné možnosti zasílání zpráv jako nešifrované připojení s šifrováním na úrovni přenosu pro zabezpečenou komunikaci.\n\nPřipojení selže, pokud nelze navázat TLS, a před navázáním relace TLS se serveru nic neodešle. Certifikát serveru se ověřuje, pokud ověřování není vypnuto."
         },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.display_name": {
           "source": "NATS TLS Connection",
           "message": "Připojení NATS přes TLS"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NhX2ZpbGU.desc": {
+          "source": "The path to a file with the CA certificates in PEM format that verify the server's certificate; if not set, the system's default CA certificates are used",
+          "message": "Cesta k souboru s certifikáty CA ve formátu PEM, které ověřují certifikát serveru; pokud není nastavena, použijí se výchozí certifikáty CA systému"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NhX2ZpbGU.display_name": {
+          "source": "SSL CA file",
+          "message": "Soubor CA pro SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NhX2ZpbGU.short_desc": {
+          "source": "The CA certificates that verify the server",
+          "message": "Certifikáty CA, které ověřují server"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NlcnRfcGF0aA.desc": {
+          "source": "The path to an X.509 client certificate file in PEM format for mutual TLS; must be used together with `ssl_key_path`",
+          "message": "Cesta k souboru klientského certifikátu X.509 ve formátu PEM pro vzájemné TLS; musí se použít společně s `ssl_key_path`"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NlcnRfcGF0aA.display_name": {
+          "source": "SSL certificate location",
+          "message": "Umístění certifikátu SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NlcnRfcGF0aA.short_desc": {
+          "source": "The location of the X.509 client certificate to use",
+          "message": "Umístění klientského certifikátu X.509, který se má použít"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2tleV9wYXRo.desc": {
+          "source": "The path to the private key file in PEM format for the X.509 client certificate; must be used together with `ssl_cert_path`",
+          "message": "Cesta k souboru soukromého klíče ve formátu PEM pro klientský certifikát X.509; musí se použít společně s `ssl_cert_path`"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2tleV9wYXRo.display_name": {
+          "source": "SSL key location",
+          "message": "Umístění klíče SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2tleV9wYXRo.short_desc": {
+          "source": "The location of the private key file",
+          "message": "Umístění souboru soukromého klíče"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX3ZlcmlmeV9jZXJ0.desc": {
+          "source": "If `True`, the certificate chain and the host name of the server are verified; if `False`, the server is not verified; if not set, the process-wide TLS verification mode applies, which verifies the server by default",
+          "message": "Pokud je `True`, ověřuje se řetězec certifikátů a název hostitele serveru; pokud je `False`, server se neověřuje; pokud není nastaveno, platí režim ověřování TLS pro celý proces, který server ve výchozím nastavení ověřuje"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX3ZlcmlmeV9jZXJ0.display_name": {
+          "source": "SSL verify certificate",
+          "message": "Ověřit certifikát SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX3ZlcmlmeV9jZXJ0.short_desc": {
+          "source": "If true then server certificates will be verified",
+          "message": "Pokud je true, certifikáty serveru se ověřují"
         },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.short_desc": {
           "source": "A TLS-encrypted connection to a NATS server",

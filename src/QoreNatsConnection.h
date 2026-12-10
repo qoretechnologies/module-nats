@@ -204,6 +204,10 @@ private:
     int ip_resolution_order = 0;
     //! the no_randomize option, for the dialer
     bool no_randomize = false;
+    //! true if user information was configured: in a server URL, or with the token, username or password options
+    bool has_userinfo = false;
+    //! true if the module required TLS (the tls option, or a TLS URL); the server URLs then have the tls scheme
+    bool module_tls = false;
 
     //! The replies to the requests of the connection, shared with the callback of the reply subscription
     struct ReplyMux {
@@ -244,8 +248,37 @@ private:
     //! Closes the connection and releases its microservices; see close()
     DLLLOCAL void closeIntern();
 
+    //! Returns the connected URL without user information
+    /** The C client rebuilds the URL with the user information that it was given, which cannot be told from the host
+        in every case (an empty user name drops the \c '@'), so the result is built from the scheme, a
+        \c "<masked>@" marker if user information was configured, and the host and port of the server in the C
+        client's server list (which never has user information)
+
+        @param full the URL that the C client returns
+    */
+    DLLLOCAL std::string getSafeConnectedUrl(const char* full);
+
     //! Configure options from a hash
-    DLLLOCAL int configureOptions(const QoreHashNode* options, ExceptionSink* xsink);
+    /** @param options the options
+        @param pgm the Program of the code that creates the connection, for the process-wide TLS verification mode
+        @param xsink the exception sink
+    */
+    DLLLOCAL int configureOptions(const QoreHashNode* options, QoreProgram* pgm, ExceptionSink* xsink);
+
+    //! Requires TLS if a server URL has the \c tls or \c natss scheme; for a connection without \c tls options
+    /** The client then never connects without TLS; the server is verified unless the process-wide TLS verification
+        mode is \c TlsVerifyMode::Tolerant (see nats_global_tls_verify_tolerant()), and the host name of a single
+        server is verified also with a C client library built without forced host name verification
+
+        @param url the URL, or nullptr
+        @param servers the \c servers option, or nullptr
+        @param pgm the Program of the code that creates the connection, or nullptr for the current Program
+        @param xsink the exception sink
+
+        @return 0 for OK, -1 if an exception was raised
+    */
+    DLLLOCAL int setupImplicitTls(const char* url, const QoreListNode* servers, QoreProgram* pgm,
+            ExceptionSink* xsink);
 
     //! Installs the sandbox dialer if a sandbox governs the creating code; see NatsSandboxDialer
     DLLLOCAL int setupDialer(ExceptionSink* xsink);

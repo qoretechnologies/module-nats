@@ -50,7 +50,13 @@ QoreNatsConnection::QoreNatsConnection(const char* url, ExceptionSink* xsink) {
 
     s = natsOptions_SetURL(opts, url);
     if (s != NATS_OK) {
-        nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to set NATS URL '%s'", url);
+        nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to set NATS URL '%s'", nats_safe_url(url).c_str());
+        return;
+    }
+    has_userinfo = nats_parse_url(url).has_userinfo;
+
+    // a tls:// or natss:// URL requires TLS
+    if (setupImplicitTls(url, nullptr, nullptr, xsink)) {
         return;
     }
 
@@ -70,7 +76,7 @@ QoreNatsConnection::QoreNatsConnection(const QoreHashNode* options, QoreProgram*
         return;
     }
 
-    if (configureOptions(options, xsink)) {
+    if (configureOptions(options, pgm, xsink)) {
         return;
     }
 
@@ -126,7 +132,7 @@ void QoreNatsConnection::connect(const char* url, ExceptionSink* xsink) {
     }
     if (s != NATS_OK && !*xsink) {
         if (url) {
-            nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect to '%s'", url);
+            nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect to '%s'", nats_safe_url(url).c_str());
         } else {
             nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to connect");
         }
@@ -196,7 +202,72 @@ void NatsCallbackContext::release() {
     delete this;
 }
 
-int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionSink* xsink) {
+int QoreNatsConnection::setupImplicitTls(const char* url, const QoreListNode* servers, QoreProgram* pgm,
+        ExceptionSink* xsink) {
+    // the url option and each server of the servers option is one URL, as the C client takes them
+    std::vector<NatsServerUrl> srvs;
+    if (url) {
+        srvs.push_back(nats_parse_url(url));
+    }
+    if (servers) {
+        for (size_t i = 0, e = servers->size(); i < e; ++i) {
+            QoreValue sv = servers->retrieveEntry(i);
+            if (sv.getType() == NT_STRING) {
+                QoreStringValueHelper str(sv);
+                srvs.push_back(nats_parse_url(str->c_str()));
+            }
+        }
+    }
+    bool tls = false;
+    for (const NatsServerUrl& srv : srvs) {
+        if (srv.requiresTls()) {
+            tls = true;
+            break;
+        }
+    }
+    if (!tls) {
+        return 0;
+    }
+
+    // the C client then refuses a server that does not support TLS before it sends anything
+    natsStatus s = natsOptions_SetSecure(opts, true);
+    if (s != NATS_OK) {
+        nats_error(xsink, "NATS-TLS-ERROR", s, "failed to enable TLS");
+        return -1;
+    }
+    module_tls = true;
+    if (nats_global_tls_verify_tolerant(pgm)) {
+        s = natsOptions_SkipServerVerification(opts, true);
+        if (s != NATS_OK) {
+            nats_error(xsink, "NATS-TLS-ERROR", s, "failed to set skip server verification");
+            return -1;
+        }
+    } else if (!QORE_NATS_FORCED_HOST_VERIFY) {
+        // the C client verifies the host name of each server only if it was built so; otherwise it verifies only an
+        // expected host name, the same for every server, also for the servers that the cluster reports: it is the
+        // host of the configured servers, and with servers of different hosts their names cannot be verified
+        const std::string& host = srvs[0].host;
+        for (const NatsServerUrl& srv : srvs) {
+            if (srv.host != host) {
+                xsink->raiseException("NATS-TLS-ERROR", "the host names of TLS servers with different hosts ('%s' "
+                    "and '%s') cannot be verified with a NATS C client library that does not verify the host name "
+                    "of each server; give the 'tls' option with 'expected_hostname', or use a library built with "
+                    "NATS_BUILD_TLS_FORCE_HOST_VERIFY", host.c_str(), srv.host.c_str());
+                return -1;
+            }
+        }
+        s = natsOptions_SetExpectedHostname(opts, host.c_str());
+        if (s != NATS_OK) {
+            nats_error(xsink, "NATS-TLS-ERROR", s, "failed to set expected hostname");
+            return -1;
+        }
+    }
+    // with a library that verifies the host name of each server, no expected host name is set, so that each server
+    // (also one that the cluster reports) is verified for its own host
+    return 0;
+}
+
+int QoreNatsConnection::configureOptions(const QoreHashNode* options, QoreProgram* pgm, ExceptionSink* xsink) {
     natsStatus s;
 
     // URL
@@ -525,6 +596,7 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
             nats_error(xsink, "NATS-TLS-ERROR", s, "failed to enable TLS");
             return -1;
         }
+        module_tls = true;
 
         QoreValue ca = tls->getKeyValue("ca_cert");
         if (ca.getType() == NT_STRING) {
@@ -615,6 +687,45 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, ExceptionS
                     "failed to set TLS handshake first");
                 return -1;
             }
+        }
+    }
+
+    // user information configured, for getSafeConnectedUrl()
+    {
+        QoreValue url_val = options->getKeyValue("url");
+        if (url_val.getType() == NT_STRING) {
+            QoreStringValueHelper str(url_val);
+            if (nats_parse_url(str->c_str()).has_userinfo) {
+                has_userinfo = true;
+            }
+        }
+        QoreValue servers_val = options->getKeyValue("servers");
+        if (servers_val.getType() == NT_LIST) {
+            ConstListIterator i(servers_val.get<const QoreListNode>());
+            while (i.next()) {
+                if (i.getValue().getType() == NT_STRING) {
+                    QoreStringValueHelper str(i.getValue());
+                    if (nats_parse_url(str->c_str()).has_userinfo) {
+                        has_userinfo = true;
+                    }
+                }
+            }
+        }
+        for (const char* key : {"token", "username", "password"}) {
+            if (options->getKeyValue(key).getType() == NT_STRING) {
+                has_userinfo = true;
+            }
+        }
+    }
+
+    if (options->getKeyValue("tls").getType() != NT_HASH) {
+        // without tls options, a tls:// or natss:// server URL requires TLS
+        QoreValue url_val = options->getKeyValue("url");
+        QoreValue servers_val = options->getKeyValue("servers");
+        QoreStringValueHelper url_str(url_val);
+        if (setupImplicitTls(url_val.getType() == NT_STRING ? url_str->c_str() : nullptr,
+                servers_val.getType() == NT_LIST ? servers_val.get<const QoreListNode>() : nullptr, pgm, xsink)) {
+            return -1;
         }
     }
 
@@ -1172,7 +1283,8 @@ QoreStringNode* QoreNatsConnection::getConnectedUrl(ExceptionSink* xsink) {
         nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to get connected URL");
         return nullptr;
     }
-    return new QoreStringNode(buf);
+    // the C client returns the URL with the user information that it was given
+    return new QoreStringNode(getSafeConnectedUrl(buf));
 }
 
 QoreStringNode* QoreNatsConnection::getServerId(ExceptionSink* xsink) {
@@ -1350,10 +1462,94 @@ QoreHashNode* QoreNatsConnection::getStats(ExceptionSink* xsink) {
     return h.release();
 }
 
-static QoreListNode* nats_server_list_to_qore(char** servers, int count, ExceptionSink* xsink) {
+namespace {
+//! Frees a server list of the C client
+class NatsServerListHolder {
+public:
+    char** servers = nullptr;
+    int count = 0;
+
+    DLLLOCAL ~NatsServerListHolder() {
+        if (servers) {
+            for (int i = 0; i < count; ++i) {
+                free(servers[i]);
+            }
+            free(servers);
+        }
+    }
+};
+}
+
+std::string QoreNatsConnection::getSafeConnectedUrl(const char* full) {
+    std::string url(full);
+    std::string scheme = "nats";
+    std::string rest = url;
+    size_t pos = url.find("://");
+    if (pos != std::string::npos) {
+        scheme = url.substr(0, pos);
+        rest = url.substr(pos + 3);
+    }
+    // a scheme with characters that a scheme cannot have (such as user information) is not given
+    bool valid = !scheme.empty() && isalpha((unsigned char)scheme[0]);
+    for (char ch : scheme) {
+        if (!isalnum((unsigned char)ch) && ch != '+' && ch != '-' && ch != '.') {
+            valid = false;
+            break;
+        }
+    }
+    if (!valid) {
+        scheme = "<masked>";
+    }
+
+    // the host and port of the server, from the server list: the one that ends the URL (or precedes its path),
+    // preferring one after an '@' or at the start, then the longest
+    std::string hostport;
+    {
+        NatsServerListHolder list;
+        if (natsConnection_GetServers(conn, &list.servers, &list.count) == NATS_OK && list.servers) {
+            int best = 0;
+            for (int i = 0; i < list.count; ++i) {
+                const char* sep = strstr(list.servers[i], "://");
+                std::string key = sep ? std::string(sep + 3) : std::string(list.servers[i]);
+                if (key.empty()) {
+                    continue;
+                }
+                for (size_t p = rest.find(key); p != std::string::npos; p = rest.find(key, p + 1)) {
+                    size_t end = p + key.size();
+                    if (end != rest.size() && rest[end] != '/') {
+                        continue;
+                    }
+                    int score = (!p || rest[p - 1] == '@') ? 2 : 1;
+                    if (score > best || (score == best && key.size() > hostport.size())) {
+                        best = score;
+                        hostport = key;
+                    }
+                }
+            }
+        }
+    }
+    if (hostport.empty()) {
+        // the host cannot be told from the user information
+        return scheme + "://<masked>";
+    }
+    return scheme + "://" + (has_userinfo ? "<masked>@" : "") + hostport;
+}
+
+//! Converts a server list of the C client, which gives every server the nats scheme, to a Qore list
+/** @param tls true if the module required TLS: the servers are then given the tls scheme; a connection whose server
+    required TLS without the module requiring it keeps the nats scheme
+*/
+static QoreListNode* nats_server_list_to_qore(char** servers, int count, bool tls, ExceptionSink* xsink) {
     ReferenceHolder<QoreListNode> list(new QoreListNode(stringTypeInfo), xsink);
     for (int i = 0; i < count; ++i) {
-        list->push(new QoreStringNode(servers[i]), xsink);
+        const char* srv = servers[i];
+        if (tls && !strncmp(srv, "nats://", 7)) {
+            QoreStringNode* str = new QoreStringNode("tls://");
+            str->concat(srv + 7);
+            list->push(str, xsink);
+        } else {
+            list->push(new QoreStringNode(srv), xsink);
+        }
         free(servers[i]);
         if (*xsink) {
             // Free remaining strings
@@ -1389,7 +1585,7 @@ QoreListNode* QoreNatsConnection::getServers(ExceptionSink* xsink) {
         }
         return new QoreListNode(stringTypeInfo);
     }
-    return nats_server_list_to_qore(servers, count, xsink);
+    return nats_server_list_to_qore(servers, count, module_tls, xsink);
 }
 
 QoreListNode* QoreNatsConnection::getDiscoveredServers(ExceptionSink* xsink) {
@@ -1413,7 +1609,7 @@ QoreListNode* QoreNatsConnection::getDiscoveredServers(ExceptionSink* xsink) {
         }
         return new QoreListNode(stringTypeInfo);
     }
-    return nats_server_list_to_qore(servers, count, xsink);
+    return nats_server_list_to_qore(servers, count, module_tls, xsink);
 }
 
 int QoreNatsConnection::reconnect(ExceptionSink* xsink) {
@@ -1449,7 +1645,8 @@ QoreHashNode* QoreNatsConnection::getConnectionInfo(ExceptionSink* xsink) {
     // connected_url
     char url_buf[512];
     if (natsConnection_GetConnectedUrl(conn, url_buf, sizeof(url_buf)) == NATS_OK) {
-        h->setKeyValue("connected_url", new QoreStringNode(url_buf), xsink);
+        // the C client returns the URL with the user information that it was given
+        h->setKeyValue("connected_url", new QoreStringNode(getSafeConnectedUrl(url_buf)), xsink);
         if (*xsink) {
             return nullptr;
         }
@@ -1550,7 +1747,7 @@ QoreHashNode* QoreNatsConnection::getConnectionInfo(ExceptionSink* xsink) {
         int cnt = 0;
         if (natsConnection_GetServers(conn, &srvs, &cnt) == NATS_OK && srvs) {
             if (cnt > 0) {
-                QoreListNode* srv_list = nats_server_list_to_qore(srvs, cnt, xsink);
+                QoreListNode* srv_list = nats_server_list_to_qore(srvs, cnt, module_tls, xsink);
                 if (*xsink) {
                     return nullptr;
                 }
@@ -1570,7 +1767,7 @@ QoreHashNode* QoreNatsConnection::getConnectionInfo(ExceptionSink* xsink) {
         int dcnt = 0;
         if (natsConnection_GetDiscoveredServers(conn, &dsrvs, &dcnt) == NATS_OK && dsrvs) {
             if (dcnt > 0) {
-                QoreListNode* dsrv_list = nats_server_list_to_qore(dsrvs, dcnt, xsink);
+                QoreListNode* dsrv_list = nats_server_list_to_qore(dsrvs, dcnt, module_tls, xsink);
                 if (*xsink) {
                     return nullptr;
                 }

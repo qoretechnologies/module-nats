@@ -52,12 +52,60 @@
           "message": "Una connessione a un server NATS"
         },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.desc": {
-          "source": "A TLS-encrypted connection to a NATS messaging server.\n\nProvides the same messaging capabilities as the plaintext connection with transport-layer encryption for secure communication.",
-          "message": "Una connessione cifrata TLS a un server di messaggistica NATS.\n\nFornisce le stesse funzionalità di messaggistica della connessione in chiaro con cifratura a livello di trasporto per comunicazioni sicure."
+          "source": "A TLS-encrypted connection to a NATS messaging server.\n\nProvides the same messaging capabilities as the plaintext connection with transport-layer encryption for secure communication.\n\nThe connection fails if TLS cannot be established, and nothing is sent to the server before the TLS session is established. The server's certificate is verified unless verification is turned off.",
+          "message": "Una connessione cifrata TLS a un server di messaggistica NATS.\n\nFornisce le stesse funzionalità di messaggistica della connessione in chiaro con cifratura a livello di trasporto per comunicazioni sicure.\n\nLa connessione non riesce se non è possibile stabilire TLS, e al server non viene inviato nulla prima che la sessione TLS sia stabilita. Il certificato del server viene verificato, a meno che la verifica non sia disattivata."
         },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.display_name": {
           "source": "NATS TLS Connection",
           "message": "Connessione TLS NATS"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NhX2ZpbGU.desc": {
+          "source": "The path to a file with the CA certificates in PEM format that verify the server's certificate; if not set, the system's default CA certificates are used",
+          "message": "Il percorso di un file con i certificati CA in formato PEM che verificano il certificato del server; se non impostato, vengono usati i certificati CA predefiniti del sistema"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NhX2ZpbGU.display_name": {
+          "source": "SSL CA file",
+          "message": "File CA SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NhX2ZpbGU.short_desc": {
+          "source": "The CA certificates that verify the server",
+          "message": "I certificati CA che verificano il server"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NlcnRfcGF0aA.desc": {
+          "source": "The path to an X.509 client certificate file in PEM format for mutual TLS; must be used together with `ssl_key_path`",
+          "message": "Il percorso di un file di certificato client X.509 in formato PEM per TLS reciproco; deve essere usato insieme a `ssl_key_path`"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NlcnRfcGF0aA.display_name": {
+          "source": "SSL certificate location",
+          "message": "Posizione del certificato SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2NlcnRfcGF0aA.short_desc": {
+          "source": "The location of the X.509 client certificate to use",
+          "message": "La posizione del certificato client X.509 da usare"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2tleV9wYXRo.desc": {
+          "source": "The path to the private key file in PEM format for the X.509 client certificate; must be used together with `ssl_cert_path`",
+          "message": "Il percorso del file della chiave privata in formato PEM del certificato client X.509; deve essere usato insieme a `ssl_cert_path`"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2tleV9wYXRo.display_name": {
+          "source": "SSL key location",
+          "message": "Posizione della chiave SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX2tleV9wYXRo.short_desc": {
+          "source": "The location of the private key file",
+          "message": "La posizione del file della chiave privata"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX3ZlcmlmeV9jZXJ0.desc": {
+          "source": "If `True`, the certificate chain and the host name of the server are verified; if `False`, the server is not verified; if not set, the process-wide TLS verification mode applies, which verifies the server by default",
+          "message": "Se `True`, vengono verificati la catena di certificati e il nome host del server; se `False`, il server non viene verificato; se non impostato, si applica la modalità di verifica TLS dell'intero processo, che per impostazione predefinita verifica il server"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX3ZlcmlmeV9jZXJ0.display_name": {
+          "source": "SSL verify certificate",
+          "message": "Verifica certificato SSL"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.option.c3NsX3ZlcmlmeV9jZXJ0.short_desc": {
+          "source": "If true then server certificates will be verified",
+          "message": "Se true, i certificati del server vengono verificati"
         },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c1Rsc0Nvbm5lY3Rpb25Qcm92aWRlcg.short_desc": {
           "source": "A TLS-encrypted connection to a NATS server",

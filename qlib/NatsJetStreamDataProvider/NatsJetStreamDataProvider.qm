@@ -27,12 +27,13 @@
 %allow-weak-references
 
 %requires(reexport) DataProvider >= 3.13
-%requires(reexport) ConnectionProvider
-%requires nats
-%requires NatsUtil
+%requires(reexport) ConnectionProvider >= 3.1
+# the TLS and credential handling of version 1.1 (qoretechnologies/qore#9169)
+%requires nats >= 1.1
+%requires NatsUtil >= 1.1
 
 module NatsJetStreamDataProvider {
-    version = "1.0";
+    version = "1.1";
     desc = "User module providing a data provider API for NATS JetStream";
     author = "Qore Technologies, s.r.o.";
     url = "https://github.com/qoretechnologies/module-nats";
@@ -768,6 +769,18 @@ module NatsJetStreamDataProvider {
 */
 
 /** @page natsjetstreamdataproviderreleasenotes NatsJetStreamDataProvider Release Notes
+
+    @section natsjetstreamdataprovider_v1_1 NatsJetStreamDataProvider Module Version 1.1
+    - a data provider with a \c natss:// or \c tls:// URL requires TLS and verifies the server's certificate under
+      the \c ssl_verify_cert option or the process-wide TLS verification mode, with the new \c ssl_ca_file,
+      \c ssl_cert_path and \c ssl_key_path options (see
+      @ref Nats::NatsHelper::getConnectionOptions() "NatsHelper::getConnectionOptions()",
+      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - connection errors no longer include credentials: the user information of a URL is masked in every message
+      that names it, and the \c token option is sensitive
+      (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - the module requires ConnectionProvider 3.1 or later, with which the NATS connections mask their URL
+      (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 
     @section natsjetstreamdataprovider_v1_0 NatsJetStreamDataProvider Module Version 1.0
     - initial release

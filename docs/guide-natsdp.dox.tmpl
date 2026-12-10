@@ -21,7 +21,40 @@
 
     |!Scheme|!Transport|!Example URL
     |\c nats://|Plaintext NATS|\c nats://localhost:4222
-    |\c tls://|TLS-encrypted NATS|\c tls://nats.example.com:4222
+    |\c natss://|TLS-encrypted NATS|\c natss://nats.example.com:4222
+
+    The data providers also take a \c tls:// URL, which requires TLS as a \c natss:// URL does.
+
+    @section natsdp_tls TLS
+
+    A \c natss connection (@ref NatsDataProvider::NatsTlsConnectionProvider "NatsTlsConnectionProvider"), and a
+    data provider with a \c natss:// or \c tls:// URL, requires TLS: it fails if the server does not support TLS or
+    if the TLS handshake fails, and it sends nothing, such as a credential, to the server before the TLS session is
+    established.
+
+    The server's certificate is verified as by the other TLS connections of %Qore, with these options:
+
+    |!Option|!Description
+    |\c ssl_verify_cert|@ref True "True": the certificate chain and the host name of the server are verified; \
+     @ref False "False": the server is not verified; not set: the process-wide TLS verification mode applies (see \
+     @ref Qore::set_global_tls_verify_mode() "set_global_tls_verify_mode()"), which verifies the server by default
+    |\c ssl_ca_file|the path to a file with the CA certificates in PEM format that verify the server's certificate; \
+     if not set, the system's default CA certificates are used (which honor the \c SSL_CERT_FILE and \
+     \c SSL_CERT_DIR environment variables)
+    |\c ssl_cert_path|the path to an X.509 client certificate file in PEM format for mutual TLS; requires \
+     \c ssl_key_path
+    |\c ssl_key_path|the path to the private key file in PEM format of the client certificate; requires \
+     \c ssl_cert_path
+
+    The TLS options are refused with \c NATS-OPTION-ERROR with a URL that does not use TLS.
+
+    @code{.py}
+NatsTlsConnectionProvider conn("nats", "NATS over TLS", "natss://nats.example.com:4222", {}, {
+    "token": token,
+    "ssl_ca_file": "/etc/pki/nats/ca.pem",
+});
+NatsConnection client = conn.get();
+    @endcode
 
     @section natsdp_cli Command Line Usage
 

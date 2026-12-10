@@ -26,6 +26,22 @@
 
 #include "nats-module.h"
 
+/** @defgroup nats_tls_constants NATS TLS Constants
+    Constants about the TLS support of the module
+*/
+///@{
+namespace Qore::Nats;
+//! True if the NATS C client library verifies the host name of every server that it connects to with TLS
+/** The bundled library is built so; an installed library is assumed not to be unless the module is built with the
+    \c NATS_SYSTEM_LIBRARY_VERIFIES_HOSTS CMake option.  If it is False, a connection with a \c tls:// or
+    \c natss:// URL and without the \c tls option verifies one expected host name for all its servers (see
+    @ref natstls_url)
+
+    @since %nats 1.1
+*/
+const NATS_FORCED_HOST_VERIFICATION = qore((bool)QORE_NATS_FORCED_HOST_VERIFY);
+///@}
+
 /** @defgroup nats_retention_policies NATS JetStream Retention Policies
     These constants define JetStream stream retention policies.
 */
@@ -165,6 +181,8 @@ hashdecl Qore::Nats::NatsTlsOptions {
 */
 hashdecl Qore::Nats::NatsConnectionOptions {
     //! NATS server URL (e.g., "nats://localhost:4222")
+    /** A \c tls:// or \c natss:// URL requires TLS, also without the \c tls option (see @ref natstls_url)
+    */
     *string url;
 
     //! Authentication token
@@ -182,7 +200,7 @@ hashdecl Qore::Nats::NatsConnectionOptions {
     //! Path to credentials file for authentication
     *string credentials;
 
-    //! TLS configuration
+    //! TLS configuration; TLS is used for any URL with it (see @ref natstls_options)
     *hash<Qore::Nats::NatsTlsOptions> tls;
 
     //! Connection name (for server monitoring)
@@ -207,6 +225,8 @@ hashdecl Qore::Nats::NatsConnectionOptions {
     *bool no_randomize;
 
     //! List of NATS server URLs for cluster connections
+    /** A \c tls:// or \c natss:// server URL requires TLS, also without the \c tls option (see @ref natstls_url)
+    */
     *list<string> servers;
 
     //! If True, the server will not echo messages back to the connection that published them
@@ -580,7 +600,9 @@ hashdecl Qore::Nats::NatsConnectionStats {
 /** @since %nats 1.0
 */
 hashdecl Qore::Nats::NatsConnectionInfo {
-    //! The URL of the server currently connected to
+    //! The URL of the server currently connected to; its user information is replaced with \c "<masked>"
+    /** It keeps the scheme of the configured URL of the server (not the scheme rule of the \c servers key)
+    */
     *string connected_url;
 
     //! The server ID of the connected server
@@ -616,10 +638,10 @@ hashdecl Qore::Nats::NatsConnectionInfo {
     //! Number of bytes buffered for write
     int buffered;
 
-    //! List of known server URLs
+    //! List of known server URLs; with the scheme of @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()"
     *list<string> servers;
 
-    //! List of discovered server URLs (from cluster gossip)
+    //! List of discovered server URLs (from cluster gossip); with the scheme of @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()"
     *list<string> discovered_servers;
 
     //! Connection statistics

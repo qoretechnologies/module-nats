@@ -4,8 +4,51 @@
 
     @tableofcontents
 
-    The module supports TLS-encrypted connections using the @ref Qore::Nats::NatsTlsOptions
-    "NatsTlsOptions" hashdecl.
+    @section natstls_url TLS URLs
+
+    A @ref Qore::Nats::NatsConnection "NatsConnection" whose URL, or any server of its \c servers option, has the
+    \c tls:// or \c natss:// scheme always uses TLS, also without the \c tls option: it never falls back to a
+    connection without TLS, and sends nothing to a server that does not support TLS.  Without the \c tls option, the
+    server's certificate is verified with the default CA certificates of OpenSSL (which the \c SSL_CERT_FILE and
+    \c SSL_CERT_DIR environment variables can set) and must be valid for the host of the server, unless the
+    process-wide TLS verification mode of %Qore is \c TlsVerifyMode::Tolerant, with which the server is not
+    verified.
+
+    @code{.py}
+NatsConnection conn("natss://nats.example.com:4222");
+    @endcode
+
+    The \c url option and each server of the \c servers option are one URL each, as the NATS C client takes them: a
+    comma does not separate servers in a URL (give several servers with the \c servers option).  The scheme is what
+    precedes the first \c "://", in any case, and white space around the URL is ignored; a URL without a scheme
+    uses \c nats.  The NatsUtil module (@ref Nats::NatsHelper::requiresTls() "NatsHelper::requiresTls()") and the
+    sandbox checks use the same rule.
+
+    The host name of each server is verified as follows, with the NATS C client library that the module uses
+    (@ref Qore::Nats::NATS_FORCED_HOST_VERIFICATION "NATS_FORCED_HOST_VERIFICATION"):
+    - a library that verifies the host name of each server (the bundled library, or an installed one if the module
+      is built with the \c NATS_SYSTEM_LIBRARY_VERIFIES_HOSTS CMake option) verifies each server for its own host,
+      also the servers that the cluster reports (discovered servers), which the client can reconnect to
+    - with any other library, the host of the configured servers is the expected host name of every server, also of
+      the discovered servers, so a discovered server whose certificate is for another host is refused; configured
+      servers with different hosts are refused with \c NATS-TLS-ERROR, as their names cannot be verified (give the
+      \c tls option with \c expected_hostname instead)
+
+    The server URLs that @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()" and
+    @ref Qore::Nats::NatsConnection::getDiscoveredServers() "NatsConnection::getDiscoveredServers()" return (and
+    the \c servers and \c discovered_servers keys of the connection information) have the \c tls:// scheme if the
+    client requires TLS (the \c tls option, or a \c tls:// or \c natss:// URL or server): TLS is then guaranteed
+    for every server, also the discovered ones.  Otherwise they have the \c nats:// scheme, also when a server
+    requires TLS and the connection uses it, as the client would connect to another server without TLS: the scheme
+    never claims more than the client guarantees.  The connected URL
+    (@ref Qore::Nats::NatsConnection::getConnectedUrl() "NatsConnection::getConnectedUrl()" and the
+    \c connected_url key of the connection information) keeps the scheme of the configured URL of the server, so
+    it does not tell if TLS is guaranteed.
+
+    @section natstls_options TLS Options
+
+    The @ref Qore::Nats::NatsTlsOptions "NatsTlsOptions" hashdecl gives the TLS options explicitly; with it, TLS is
+    used for any URL, and the server is verified unless \c skip_verify is set, whatever the process-wide mode.
 
     @code{.py}
 NatsConnection conn(<NatsConnectionOptions>{
@@ -17,4 +60,10 @@ NatsConnection conn(<NatsConnectionOptions>{
     },
 });
     @endcode
+
+    @section natstls_providers Connections and Data Providers
+
+    The \c natss connections and the data providers with a \c natss:// or \c tls:// URL set the TLS options
+    themselves, and verify the server under the \c ssl_verify_cert option or the process-wide TLS verification mode
+    (see @ref natsdp_tls).
 */

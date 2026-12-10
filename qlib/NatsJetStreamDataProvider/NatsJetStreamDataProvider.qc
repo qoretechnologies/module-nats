@@ -57,8 +57,10 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                 "short_desc": "NATS server URL",
                 "type": AbstractDataProviderTypeMap."string",
                 "desc": "The NATS server connection URL.\n\n"
-                    "Format: `nats://host:port` for plaintext or `tls://host:port` for "
-                    "TLS. Default port is `4222`. The server must have JetStream enabled.",
+                    "Format: `nats://host:port` for plaintext, or `natss://host:port` or `tls://host:port` "
+                    "for TLS. Default port is `4222`. The server must have JetStream enabled."
+                    "\n\nA TLS URL requires TLS: the connection fails if TLS cannot be "
+                    "established, and nothing is sent to the server before the TLS session is established.",
                 "required": True,
             },
             "token": <DataProviderOptionInfo>{
@@ -67,6 +69,7 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                 "type": AbstractDataProviderTypeMap."string",
                 "desc": "Token for NATS token-based authentication.\n\n"
                     "Mutually exclusive with `username`/`password` authentication.",
+                "sensitive": True,
             },
             "username": <DataProviderOptionInfo>{
                 "display_name": "Username",
@@ -83,6 +86,36 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                     "Must be used together with `username`.",
                 "sensitive": True,
             },
+            "ssl_ca_file": <DataProviderOptionInfo>{
+                "display_name": "SSL CA file",
+                "short_desc": "The CA certificates that verify the server",
+                "type": AbstractDataProviderTypeMap."string",
+                "desc": "The path to a file with the CA certificates in PEM format that verify the server's "
+                    "certificate; if not set, the system's default CA certificates are used.\n\n"
+                    "Requires a TLS URL.",
+            },
+            "ssl_cert_path": <DataProviderOptionInfo>{
+                "display_name": "SSL certificate location",
+                "short_desc": "The location of the X.509 client certificate to use",
+                "type": AbstractDataProviderTypeMap."string",
+                "desc": "The path to an X.509 client certificate file in PEM format for mutual TLS; must be used "
+                    "together with `ssl_key_path`.\n\nRequires a TLS URL.",
+            },
+            "ssl_key_path": <DataProviderOptionInfo>{
+                "display_name": "SSL key location",
+                "short_desc": "The location of the private key file",
+                "type": AbstractDataProviderTypeMap."string",
+                "desc": "The path to the private key file in PEM format for the X.509 client certificate; must be "
+                    "used together with `ssl_cert_path`.\n\nRequires a TLS URL.",
+            },
+            "ssl_verify_cert": <DataProviderOptionInfo>{
+                "display_name": "SSL verify certificate",
+                "short_desc": "If true then server certificates will be verified",
+                "type": AbstractDataProviderTypeMap."bool",
+                "desc": "If `True`, the certificate chain and the host name of the server are verified; if "
+                    "`False`, the server is not verified; if not set, the process-wide TLS verification mode "
+                    "applies, which verifies the server by default.\n\nRequires a TLS URL.",
+            },
         };
     }
 
@@ -95,22 +128,18 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
     }
 
     #! Creates the NATS JetStream data provider
-    /** @param options constructor options
+    /** @param options constructor options; a \c natss:// or \c tls:// URL requires TLS, and the \c ssl_* options set
+        the CA certificates, the client certificate and the verification of the server (see
+        @ref Nats::NatsHelper::getConnectionOptions() "NatsHelper::getConnectionOptions()")
+
+        @throw CONSTRUCTOR-OPTION-ERROR invalid or missing option
+        @throw NATS-OPTION-ERROR a TLS option was given with a URL that does not require TLS, or only one of
+        \c ssl_cert_path and \c ssl_key_path was given
     */
     constructor(*hash<auto> options) {
-        checkOptions("CONSTRUCTOR-OPTION-ERROR", ConstructorOptions, options);
-        hash<NatsConnectionOptions> conn_opts(<NatsConnectionOptions>{
-            "url": options.url,
-        });
-        if (options.token) {
-            conn_opts.token = options.token;
-        }
-        if (options.username) {
-            conn_opts.username = options.username;
-        }
-        if (options.password) {
-            conn_opts.password = options.password;
-        }
+        *hash<auto> checked = checkOptions("CONSTRUCTOR-OPTION-ERROR", ConstructorOptions, options);
+        # a natss:// or tls:// URL requires TLS and verifies the server (see NatsHelper::getConnectionOptions())
+        hash<NatsConnectionOptions> conn_opts = NatsHelper::getConnectionOptions(checked.url, checked);
         client = new NatsClient(conn_opts);
         js = client.getConnection().jetStream();
     }

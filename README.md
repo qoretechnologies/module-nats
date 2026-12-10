@@ -11,7 +11,7 @@ Qore module for [NATS](https://nats.io/) messaging, providing core publish/subsc
 - **Authentication**: token, username/password, NKey, and credentials file
 - **Channel-based subscriptions**: Go-style async iteration with `foreach` and `channel_select()`
 - **Data providers**: `NatsDataProvider` and `NatsJetStreamDataProvider` for Qore data provider framework integration
-- **Connection providers**: `nats://` and `tls://` connection schemes
+- **Connection providers**: `nats://` and `natss://` (TLS, with server verification) connection schemes
 
 ## Requirements
 
