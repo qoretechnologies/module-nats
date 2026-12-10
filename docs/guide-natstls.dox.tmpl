@@ -17,4 +17,8 @@ NatsConnection conn(<NatsConnectionOptions>{
     },
 });
     @endcode
+
+    The \c natss connections and the data providers with a \c natss:// or \c tls:// URL set the TLS options
+    themselves, and verify the server under the \c ssl_verify_cert option or the process-wide TLS verification mode
+    (see @ref natsdp_tls).
 */

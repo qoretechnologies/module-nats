@@ -63,7 +63,7 @@ public namespace Nats {
       multiplexing
     - @ref Nats::NatsChannelKVWatch "NatsChannelKVWatch": channel-based KV watcher
       wrapper for async iteration over key-value changes
-    - @ref Nats::NatsHelper "NatsHelper": subject validation and URL parsing utilities
+    - @ref Nats::NatsHelper "NatsHelper": subject validation, URL parsing and client option utilities
 
     For the data provider API integration (factory, connections, action catalog),
     see the @ref natsdataproviderintro "NatsDataProvider module".
@@ -134,4 +134,8 @@ client.subscribe("events.>", sub (hash<NatsMsgInfo> msg) {
 
     @section natsutil_v1_0 NatsUtil Module Version 1.0
     - initial release
+    - added @ref Nats::NatsHelper::getConnectionOptions() "NatsHelper::getConnectionOptions()", which returns the
+      client options for a URL: a \c natss:// or \c tls:// URL requires TLS and verifies the server under the
+      \c ssl_verify_cert option or the process-wide TLS verification mode
+      (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 */

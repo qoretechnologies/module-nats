@@ -1,0 +1,697 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+/*
+    Copyright (C) 2026 Qore Technologies, s.r.o., all rights reserved
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+    TLS of natss:// connections and of data providers with TLS URLs (qoretechnologies/qore#9169)
+
+    The connections require TLS, send nothing to a server before the TLS session is established, and verify the
+    server's certificate as the other TLS connections of Qore do: with the CA certificates of the ssl_ca_file option,
+    under the ssl_verify_cert option or the process-wide TLS verification mode.  The servers are nats-server processes
+    with certificates that the test creates with the openssl command in a directory of its own, and a local listener
+    that records every byte that a client sends it.
+*/
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires QUnit
+%requires DataProvider
+%requires ConnectionProvider
+%requires nats
+%requires ./NatsTestServer.qm
+%requires NatsUtil
+%requires NatsDataProvider
+%requires NatsJetStreamDataProvider
+
+# the certificates are created with the openssl command, run with the process module
+%try-module process >= 2.2
+%define NoProcess
+%endtry
+
+%exec-class NatssTlsTest
+
+public class NatssTlsTest inherits QUnit::Test {
+    private {
+        #! the directory with the certificates
+        string dir;
+
+        #! the CA that signs the trusted server certificates
+        string ca_file;
+
+        #! the authentication token that the clients give; created for the test, never logged
+        string token;
+
+        #! the user name and password that the clients give for password authentication
+        string username;
+        string password;
+
+        #! the files of the certificates and keys, by name
+        hash<string, string> files;
+
+        #! why the test cannot run, if it cannot
+        *string skip_reason;
+    }
+
+    constructor() : QUnit::Test("NatssTlsTest", "1.0") {
+        addTestCase("client options", \clientOptionsTest());
+        addTestCase("connection options", \connectionOptionsTest());
+        addTestCase("option errors", \optionErrorsTest());
+        addTestCase("verified TLS server", \verifiedServerTest());
+        addTestCase("verified TLS server with password authentication", \verifiedServerPasswordTest());
+        addTestCase("data providers with a TLS server", \dataProviderTest());
+        addTestCase("mutual TLS", \mutualTlsTest());
+        addTestCase("untrusted certificate", \untrustedCertificateTest());
+        addTestCase("certificate for another host", \otherHostCertificateTest());
+        addTestCase("process-wide TLS verification mode", \globalVerifyModeTest());
+        addTestCase("plaintext server", \plaintextServerTest());
+        addTestCase("no credential sent to a server without TLS", \noCredentialWithoutTlsTest());
+        addTestCase("no credential sent before the TLS handshake", \noCredentialBeforeTlsTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        token = "tok" + get_random_string(24);
+        username = "user" + get_random_string(8);
+        password = "pw" + get_random_string(24);
+        if (!NatsTestServer::available()) {
+            skip_reason = "the process module is not available";
+            return;
+        }
+        string tmp = tmp_location() + DirSep + "qore-natss-tls-" + get_random_string(8);
+        mkdir(tmp, 0700);
+        dir = realpath(tmp);
+        try {
+            createCertificates();
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err == "NATS-TEST-SKIP") {
+                skip_reason = ex.desc;
+                return;
+            }
+            rethrow;
+        }
+        ca_file = files."ca.crt";
+    }
+
+    globalTearDown() {
+        if (dir.val()) {
+            removeTree(dir);
+        }
+    }
+
+    #! Removes the given directory and everything in it
+    private static removeTree(string path) {
+        Dir d();
+        d.chdir(path);
+        foreach string name in (d.listDirs()) {
+            removeTree(path + DirSep + name);
+        }
+        foreach string name in (d.listFiles()) {
+            unlink(path + DirSep + name);
+        }
+        rmdir(path);
+    }
+
+    #! Skips the current test case if the servers cannot be run
+    private bool cannotRun() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+            return True;
+        }
+        return False;
+    }
+
+    #! Creates the CA and the certificates of the servers and the client
+    /** - \c ca.crt: the CA that the clients trust
+        - \c server.crt: signed by the CA for 127.0.0.1 and localhost
+        - \c otherhost.crt: signed by the CA for another host name only
+        - \c untrusted.crt: self-signed for 127.0.0.1 and localhost
+        - \c client.crt: a client certificate signed by the CA
+    */
+    private createCertificates() {
+%ifdef NoProcess
+        throw "NATS-TEST-SKIP", "the process module is not available";
+%else
+        writeFile("server.ext", "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+            "extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n");
+        writeFile("otherhost.ext", "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+            "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:other-host.invalid\n");
+        writeFile("client.ext", "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+            "extendedKeyUsage=clientAuth\n");
+
+        list<string> newkey = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes");
+        openssl(("req", "-x509") + newkey + ("-keyout", path("ca.key"), "-out", path("ca.crt"), "-days", "2",
+            "-subj", "/CN=natss test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign"));
+        foreach string name in ("server", "otherhost", "client") {
+            openssl(("req",) + newkey + ("-keyout", path(name + ".key"), "-out", path(name + ".csr"),
+                "-subj", "/CN=natss test " + name));
+            openssl(("x509", "-req", "-in", path(name + ".csr"), "-CA", path("ca.crt"), "-CAkey", path("ca.key"),
+                "-set_serial", string(1000 + $#), "-days", "2", "-out", path(name + ".crt"), "-extfile",
+                path(name + ".ext")));
+        }
+        # the same names as the trusted server certificate, but not signed by the CA
+        openssl(("req", "-x509") + newkey + ("-keyout", path("untrusted.key"), "-out", path("untrusted.crt"),
+            "-days", "2", "-subj", "/CN=natss test untrusted", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+            "-addext", "extendedKeyUsage=serverAuth"));
+        foreach string name in ("ca", "server", "otherhost", "client", "untrusted") {
+            files{name + ".crt"} = path(name + ".crt");
+            files{name + ".key"} = path(name + ".key");
+        }
+%endif
+    }
+
+    private string path(string name) {
+        return dir + DirSep + name;
+    }
+
+    private writeFile(string name, string contents) {
+        File f();
+        f.open2(path(name), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(contents);
+        f.close();
+    }
+
+%ifndef NoProcess
+    #! Runs the openssl command with the given arguments
+    /** @throw NATS-TEST-SKIP the openssl command is not available
+        @throw NATS-TEST-ERROR the command failed or did not exit in time
+    */
+    private openssl(list<string> args) {
+        Process p;
+        try {
+            p = new Process("openssl", args, HAVE_PROCESS_KILL_ON_PARENT_EXIT
+                ? {"kill_on_parent_exit": True}
+                : NOTHING);
+        } catch (hash<ExceptionInfo> ex) {
+            throw "NATS-TEST-SKIP", sprintf("the openssl command cannot be run: %s: %s", ex.err, ex.desc);
+        }
+        if (!p.wait(60s)) {
+            p.terminate();
+            p.wait();
+            throw "NATS-TEST-ERROR", sprintf("openssl %y did not exit in time", args[0]);
+        }
+        if (p.exitCode()) {
+            throw "NATS-TEST-ERROR", sprintf("openssl %y failed with exit code %d: %s", args[0], p.exitCode(),
+                trim(p.readStderr(65536) ?? ""));
+        }
+    }
+%endif
+
+    #! Starts a nats-server process that requires TLS with the given certificate and token authentication
+    private NatsTestServer startTlsServer(string cert, *list<string> extra_args) {
+        list<string> args = ("--tls", "--tlscert", files{cert + ".crt"}, "--tlskey", files{cert + ".key"},
+            "--auth", token);
+        if (extra_args) {
+            args += extra_args;
+        }
+        return new NatsTestServer(args);
+    }
+
+    #! Returns the natss:// URL of a server
+    private static string natssUrl(int port, string host = "127.0.0.1") {
+        return sprintf("natss://%s:%d", host, port);
+    }
+
+    #! Returns a natss connection with the given options
+    private static NatsTlsConnectionProvider getConnection(string url, *hash<auto> opts) {
+        return new NatsTlsConnectionProvider("natss-test", "natss test connection", url, {"monitor": False},
+            opts ?? {});
+    }
+
+    #! Publishes a message over the given client and receives it, which shows that the connection works
+    private roundTrip(NatsConnection conn) {
+        string subject = "natss.test." + get_random_string(8);
+        NatsSubscription nsub = conn.subscribe(subject);
+        on_exit nsub.unsubscribe();
+        conn.flush(5s);
+        conn.publishString(subject, "hello over TLS");
+        *hash<auto> msg = nsub.nextMsg(5s);
+        assertEq("hello over TLS", msg.data.toString());
+    }
+
+    #! The client options of TLS URLs require TLS and verify the server as the options say
+    clientOptionsTest() {
+        hash<NatsConnectionOptions> opts = NatsHelper::getConnectionOptions("natss://127.0.0.1:4443",
+            {"token": token, "ssl_ca_file": "/ca.pem"});
+        assertEq("tls://127.0.0.1:4443", opts.url);
+        assertEq(token, opts.token);
+        assertEq("/ca.pem", opts.tls.ca_cert);
+        assertEq("127.0.0.1", opts.tls.expected_hostname);
+        assertNothing(opts.tls.skip_verify);
+
+        # the scheme is not case sensitive; the host name of the URL is verified
+        opts = NatsHelper::getConnectionOptions("NATSS://user:pw@Nats.Example:4443");
+        assertEq("tls://user:pw@Nats.Example:4443", opts.url);
+        assertEq("Nats.Example", opts.tls.expected_hostname);
+        assertNothing(opts.tls.ca_cert);
+
+        opts = NatsHelper::getConnectionOptions("tls://nats.example", {"ssl_verify_cert": True});
+        assertEq("tls://nats.example", opts.url);
+        assertEq("nats.example", opts.tls.expected_hostname);
+        assertNothing(opts.tls.skip_verify);
+
+        # verification turned off explicitly
+        opts = NatsHelper::getConnectionOptions("natss://nats.example", {"ssl_verify_cert": False});
+        assertTrue(opts.tls.skip_verify);
+        assertNothing(opts.tls.expected_hostname);
+
+        # client certificate
+        opts = NatsHelper::getConnectionOptions("natss://nats.example", {"ssl_cert_path": "/c.pem",
+            "ssl_key_path": "/k.pem"});
+        assertEq("/c.pem", opts.tls.client_cert);
+        assertEq("/k.pem", opts.tls.client_key);
+
+        # more than one server: the client library verifies each server's host name
+        opts = NatsHelper::getConnectionOptions("natss://a.example:4222,tls://b.example:4222");
+        assertEq("tls://a.example:4222,tls://b.example:4222", opts.url);
+        assertNothing(opts.tls.expected_hostname);
+        assertNothing(opts.tls.skip_verify);
+
+        # URLs without TLS have no TLS options
+        foreach string url in ("nats://127.0.0.1:4222", "127.0.0.1:4222") {
+            opts = NatsHelper::getConnectionOptions(url, {"token": token});
+            assertEq(url, opts.url);
+            assertNothing(opts.tls, url);
+        }
+
+%ifdef HAVE_GLOBAL_TLS_VERIFY_MODE
+        # without ssl_verify_cert, the process-wide mode applies
+        assertEq(TlsVerifyMode::Strict, get_global_tls_verify_mode());
+        set_global_tls_verify_mode(TlsVerifyMode::Tolerant);
+        on_exit set_global_tls_verify_mode(TlsVerifyMode::Strict);
+        opts = NatsHelper::getConnectionOptions("natss://nats.example");
+        assertTrue(opts.tls.skip_verify);
+        # an explicit setting wins over the process-wide mode
+        opts = NatsHelper::getConnectionOptions("natss://nats.example", {"ssl_verify_cert": True});
+        assertNothing(opts.tls.skip_verify);
+        assertEq("nats.example", opts.tls.expected_hostname);
+        # a CA alone does not turn verification on under the tolerant mode, as with the other TLS connections
+        opts = NatsHelper::getConnectionOptions("natss://nats.example", {"ssl_ca_file": "/ca.pem"});
+        assertTrue(opts.tls.skip_verify);
+%endif
+    }
+
+    #! The natss scheme has the TLS options, the nats scheme does not
+    connectionOptionsTest() {
+        hash<auto> natss_opts = NatsTlsConnectionProvider::ConnectionScheme.options;
+        foreach string key in (NatsHelper::TlsOptionKeys) {
+            assertTrue(exists natss_opts{key}, key);
+            assertNothing(NatsConnectionProvider::ConnectionScheme.options{key}, key);
+            assertTrue(exists NatsDataProvider::ConstructorOptions{key}, key);
+            assertTrue(exists NatsJetStreamDataProvider::ConstructorOptions{key}, key);
+        }
+        # no default: without it, the process-wide TLS verification mode applies
+        assertNothing(natss_opts.ssl_verify_cert.default_value);
+        assertEq("bool", natss_opts.ssl_verify_cert.type);
+
+        # a string option value is converted to a boolean
+        NatsTlsConnectionProvider conn = getConnection("natss://127.0.0.1:1", {"ssl_verify_cert": "false",
+            "ssl_ca_file": "/ca.pem"});
+        assertEq("natss", conn.getType());
+        assertEq(False, conn.getRealOptions().ssl_verify_cert);
+
+        # the plaintext connection does not take the TLS options
+        assertThrows("CONNECTION-OPTION-ERROR", sub () {
+            new NatsConnectionProvider("nats-test", "nats test connection", "nats://127.0.0.1:1",
+                {"monitor": False}, {"ssl_ca_file": "/ca.pem"});
+        });
+    }
+
+    #! Invalid combinations of TLS options are refused
+    optionErrorsTest() {
+        # TLS options with a URL without TLS
+        foreach string key in (NatsHelper::TlsOptionKeys) {
+            auto val = key == "ssl_verify_cert" ? True : "/file.pem";
+            assertThrows("NATS-OPTION-ERROR", "requires TLS", \NatsHelper::getConnectionOptions(),
+                ("nats://127.0.0.1:1", {key: val}));
+            assertThrows("NATS-OPTION-ERROR", "requires TLS", sub () {
+                new NatsDataProvider({"url": "nats://127.0.0.1:1", key: val});
+            });
+            assertThrows("NATS-OPTION-ERROR", "requires TLS", sub () {
+                new NatsJetStreamDataProvider({"url": "nats://127.0.0.1:1", key: val});
+            });
+        }
+        # the password of a URL is not in the message
+        try {
+            NatsHelper::getConnectionOptions("nats://user:" + password + "@127.0.0.1:1", {"ssl_ca_file": "/x"});
+            assertTrue(False, "no exception");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("NATS-OPTION-ERROR", ex.err);
+            assertEq(-1, ex.desc.find(password));
+        }
+        # a client certificate needs its key and vice versa
+        assertThrows("NATS-OPTION-ERROR", "together", \NatsHelper::getConnectionOptions(),
+            ("natss://127.0.0.1:1", {"ssl_cert_path": "/c.pem"}));
+        assertThrows("NATS-OPTION-ERROR", "together", \NatsHelper::getConnectionOptions(),
+            ("natss://127.0.0.1:1", {"ssl_key_path": "/k.pem"}));
+        # ssl_verify_cert must be a boolean value
+        foreach auto val in ("false", "", 0, 1) {
+            assertThrows("NATS-OPTION-ERROR", "boolean", \NatsHelper::getConnectionOptions(),
+                ("natss://127.0.0.1:1", {"ssl_verify_cert": val}));
+        }
+    }
+
+    #! A natss connection to a TLS server whose certificate is signed by the CA of ssl_ca_file works
+    verifiedServerTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server = startTlsServer("server", ("-D",));
+        on_exit server.stop();
+
+        foreach hash<auto> opts in ({}, {"ssl_verify_cert": True}) {
+            NatsTlsConnectionProvider conn = getConnection(natssUrl(server.port), opts + {"token": token,
+                "ssl_ca_file": ca_file});
+            hash<PingInfo> ping = conn.ping();
+            assertTrue(ping.ok, ping.info);
+            NatsConnection client = conn.get();
+            on_exit client.close();
+            roundTrip(client);
+        }
+        # the server's log shows a TLS client
+        assertRegex("TLS handshake complete", server.waitForLog("TLS handshake complete"));
+    }
+
+    #! Password authentication over a verified TLS connection
+    verifiedServerPasswordTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server = new NatsTestServer(("--tls", "--tlscert", files."server.crt", "--tlskey",
+            files."server.key", "--user", username, "--pass", password));
+        on_exit server.stop();
+        NatsTlsConnectionProvider conn = getConnection(natssUrl(server.port), {"username": username,
+            "password": password, "ssl_ca_file": ca_file});
+        NatsConnection client = conn.get();
+        on_exit client.close();
+        roundTrip(client);
+    }
+
+    #! The data providers of a natss connection and with TLS URLs use TLS and verify the server
+    dataProviderTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server = startTlsServer("server", ("-js", "-sd", path("js")));
+        on_exit server.stop();
+
+        string subject = "natss.dp." + get_random_string(8);
+        NatsConnection observer(<NatsConnectionOptions>{
+            "url": sprintf("tls://127.0.0.1:%d", server.port),
+            "token": token,
+            "tls": <NatsTlsOptions>{"ca_cert": ca_file},
+        });
+        on_exit observer.close();
+        NatsSubscription nsub = observer.subscribe(subject);
+        on_exit nsub.unsubscribe();
+        observer.flush(5s);
+
+        # the data provider of the connection
+        NatsTlsConnectionProvider conn = getConnection(natssUrl(server.port), {"token": token,
+            "ssl_ca_file": ca_file});
+        AbstractDataProvider dp = conn.getDataProvider();
+        dp.getChildProviderEx("publish").doRequest({"subject": subject, "string_data": "from the connection"});
+        assertEq("from the connection", nsub.nextMsg(5s).data.toString());
+
+        # the data providers created with a TLS URL
+        foreach string url in (natssUrl(server.port), sprintf("tls://127.0.0.1:%d", server.port)) {
+            dp = new NatsDataProvider({"url": url, "token": token, "ssl_ca_file": ca_file});
+            dp.getChildProviderEx("publish").doRequest({"subject": subject, "string_data": url});
+            assertEq(url, nsub.nextMsg(5s).data.toString());
+
+            NatsJetStreamDataProvider js({"url": url, "token": token, "ssl_ca_file": ca_file});
+            assertEq("natsjetstream", js.getName());
+            hash<auto> info = js.getChildProviderEx("account-info").doRequest();
+            assertEq(Type::Hash, info.type());
+        }
+
+        # without the CA, the data providers verify the server against the system's CA certificates and fail
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            new NatsDataProvider({"url": natssUrl(server.port), "token": token});
+        });
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            getConnection(natssUrl(server.port), {"token": token}).getDataProvider();
+        });
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            new NatsJetStreamDataProvider({"url": natssUrl(server.port), "token": token});
+        });
+    }
+
+    #! The client certificate options give a server that requires one a client certificate
+    mutualTlsTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server = startTlsServer("server", ("--tlsverify", "--tlscacert", ca_file));
+        on_exit server.stop();
+
+        NatsTlsConnectionProvider conn = getConnection(natssUrl(server.port), {"token": token,
+            "ssl_ca_file": ca_file, "ssl_cert_path": files."client.crt", "ssl_key_path": files."client.key"});
+        NatsConnection client = conn.get();
+        on_exit client.close();
+        roundTrip(client);
+
+        # without a client certificate, the server refuses the client
+        conn = getConnection(natssUrl(server.port), {"token": token, "ssl_ca_file": ca_file});
+        assertThrows("NATS-CONNECTION-ERROR", \conn.get());
+    }
+
+    #! A server with a certificate that is not signed by a trusted CA is refused unless verification is off
+    untrustedCertificateTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server = startTlsServer("untrusted");
+        on_exit server.stop();
+        string url = natssUrl(server.port);
+
+        # refused with the CA of the test, with the system's CA certificates and with explicit verification
+        foreach hash<auto> opts in ({"ssl_ca_file": ca_file}, {}, {"ssl_verify_cert": True},
+                {"ssl_verify_cert": True, "ssl_ca_file": ca_file}) {
+            NatsTlsConnectionProvider conn = getConnection(url, opts + {"token": token});
+            assertThrows("NATS-CONNECTION-ERROR", \conn.get(), NOTHING, sprintf("%y", opts));
+            hash<PingInfo> ping = conn.ping();
+            assertFalse(ping.ok, sprintf("%y", opts));
+            assertRegex("^NATS-CONNECTION-ERROR: ", ping.info, sprintf("%y", opts));
+        }
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            new NatsDataProvider({"url": url, "token": token, "ssl_ca_file": ca_file});
+        });
+
+        # accepted only when verification is turned off explicitly (also with a string value)
+        foreach auto verify in (False, "false") {
+            NatsTlsConnectionProvider conn = getConnection(url, {"token": token, "ssl_verify_cert": verify});
+            assertTrue(conn.ping().ok);
+            NatsConnection client = conn.get();
+            on_exit client.close();
+            roundTrip(client);
+        }
+        NatsDataProvider dp({"url": url, "token": token, "ssl_verify_cert": False});
+        assertEq("nats", dp.getName());
+    }
+
+    #! A certificate signed by the trusted CA for another host name is refused unless verification is off
+    otherHostCertificateTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server = startTlsServer("otherhost");
+        on_exit server.stop();
+        string url = natssUrl(server.port);
+
+        NatsTlsConnectionProvider conn = getConnection(url, {"token": token, "ssl_ca_file": ca_file});
+        assertThrows("NATS-CONNECTION-ERROR", \conn.get());
+        conn = getConnection(url, {"token": token, "ssl_ca_file": ca_file, "ssl_verify_cert": False});
+        NatsConnection client = conn.get();
+        on_exit client.close();
+        roundTrip(client);
+    }
+
+    #! Without ssl_verify_cert, the process-wide TLS verification mode applies; an explicit setting wins
+    globalVerifyModeTest() {
+        if (cannotRun()) {
+            return;
+        }
+%ifndef HAVE_GLOBAL_TLS_VERIFY_MODE
+        testSkip("this Qore has no process-wide TLS verification mode");
+%else
+        NatsTestServer server = startTlsServer("untrusted");
+        on_exit server.stop();
+        string url = natssUrl(server.port);
+
+        assertEq(TlsVerifyMode::Strict, get_global_tls_verify_mode());
+        NatsTlsConnectionProvider conn = getConnection(url, {"token": token});
+        assertThrows("NATS-CONNECTION-ERROR", \conn.get());
+
+        set_global_tls_verify_mode(TlsVerifyMode::Tolerant);
+        on_exit set_global_tls_verify_mode(TlsVerifyMode::Strict);
+        # the same connection object reads the mode when it connects
+        {
+            NatsConnection client = conn.get();
+            on_exit client.close();
+            roundTrip(client);
+        }
+        {
+            NatsDataProvider dp({"url": url, "token": token});
+            assertEq("nats", dp.getName());
+        }
+        # explicit verification is not affected by the mode
+        conn = getConnection(url, {"token": token, "ssl_verify_cert": True});
+        assertThrows("NATS-CONNECTION-ERROR", \conn.get());
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            new NatsDataProvider({"url": url, "token": token, "ssl_verify_cert": True});
+        });
+%endif
+    }
+
+    #! A natss connection to a server without TLS fails
+    plaintextServerTest() {
+        if (cannotRun()) {
+            return;
+        }
+        NatsTestServer server(("--auth", token));
+        on_exit server.stop();
+        string url = natssUrl(server.port);
+
+        foreach hash<auto> opts in ({}, {"ssl_ca_file": ca_file}, {"ssl_verify_cert": False}) {
+            NatsTlsConnectionProvider conn = getConnection(url, opts + {"token": token});
+            assertThrows("NATS-CONNECTION-ERROR", \conn.get(), NOTHING, sprintf("%y", opts));
+            hash<PingInfo> ping = conn.ping();
+            assertFalse(ping.ok, sprintf("%y", opts));
+            assertRegex("^NATS-CONNECTION-ERROR: ", ping.info, sprintf("%y", opts));
+        }
+        # the plaintext connection to the same server works, and so does its ping
+        NatsConnectionProvider plain("nats-test", "nats test connection", sprintf("nats://127.0.0.1:%d",
+            server.port), {"monitor": False}, {"token": token});
+        hash<PingInfo> ping = plain.ping();
+        assertTrue(ping.ok, ping.info);
+        NatsConnection client = plain.get();
+        on_exit client.close();
+        roundTrip(client);
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            new NatsDataProvider({"url": url, "token": token});
+        });
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            new NatsJetStreamDataProvider({"url": url, "token": token});
+        });
+    }
+
+    #! A natss client sends nothing to a server that does not offer TLS
+    noCredentialWithoutTlsTest() {
+        foreach hash<auto> opts in ({"token": token}, {"username": username, "password": password}) {
+            foreach string kind in ("connection", "data provider") {
+                hash<auto> rec = recordClient(False, sub (string url) {
+                    if (kind == "connection") {
+                        getConnection(url, opts).get();
+                    } else {
+                        new NatsDataProvider(opts + {"url": url});
+                    }
+                });
+                string desc = sprintf("%s with %y", kind, keys opts);
+                assertTrue(rec.accepted, desc);
+                assertEq("NATS-CONNECTION-ERROR", rec.err, desc);
+                checkNoCredential(rec.data, desc);
+                # the client sent nothing at all
+                assertEq(0, rec.data.size(), desc);
+            }
+        }
+    }
+
+    #! A natss client sends only the TLS handshake to a server that offers TLS but does not complete the handshake
+    noCredentialBeforeTlsTest() {
+        foreach hash<auto> opts in ({"token": token}, {"username": username, "password": password}) {
+            hash<auto> rec = recordClient(True, sub (string url) {
+                getConnection(url, opts).get();
+            });
+            string desc = sprintf("with %y", keys opts);
+            assertTrue(rec.accepted, desc);
+            assertEq("NATS-CONNECTION-ERROR", rec.err, desc);
+            checkNoCredential(rec.data, desc);
+            # the client started the TLS handshake: a TLS handshake record
+            assertTrue(rec.data.size() > 0, desc);
+            assertEq(0x16, rec.data[0], desc);
+        }
+    }
+
+    #! Asserts that no credential and no NATS command is in the given data
+    private checkNoCredential(binary data, string desc) {
+        string str = binary_to_string(data, "ISO-8859-1");
+        foreach string secret in (token, password) {
+            assertEq(-1, str.find(secret), desc);
+        }
+        assertEq(-1, str.find("CONNECT"), desc);
+    }
+
+    #! Runs a client against a local listener that records every byte that the client sends
+    /** The listener sends the client the INFO of a NATS server that requires authentication and, if
+        \a offer_tls is @ref True, offers TLS; it does not complete a TLS handshake, and reads until the client closes
+        the connection
+
+        @return a hash: \c accepted: if the client connected; \c data: the bytes received; \c err: the exception
+        that the client raised
+    */
+    private hash<auto> recordClient(bool offer_tls, code client) {
+        Socket listener();
+        listener.bind("127.0.0.1:0", True);
+        listener.listen();
+        on_exit listener.close();
+        int port = listener.getSocketInfo().port;
+
+        Queue result();
+        background sub () {
+            hash<auto> rv = {"accepted": False, "data": binary()};
+            try {
+                *Socket s = listener.accept(10s);
+                if (s) {
+                    on_exit s.close();
+                    rv.accepted = True;
+                    s.send(sprintf("INFO {\"server_id\":\"NATSSTLSTESTSERVER\",\"version\":\"2.11.1\",\"proto\":1,"
+                        "\"host\":\"127.0.0.1\",\"port\":%d,\"max_payload\":1048576,\"auth_required\":true%s}\r\n",
+                        port, offer_tls ? ",\"tls_available\":true" : ""));
+                    # read until the client closes the connection
+                    while (True) {
+                        binary b = s.recvBinary(-1, 20s);
+                        if (!b) {
+                            break;
+                        }
+                        rv.data += b;
+                    }
+                }
+            } catch (hash<ExceptionInfo> ex) {
+                # the client closed the connection
+                rv.listener_err = ex.err;
+            }
+            result.push(rv);
+        }();
+
+        *string err;
+        try {
+            client(sprintf("natss://127.0.0.1:%d", port));
+        } catch (hash<ExceptionInfo> ex) {
+            err = ex.err;
+        }
+        hash<auto> rv = result.get(60s);
+        rv.err = err;
+        return rv;
+    }
+}

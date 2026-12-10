@@ -126,8 +126,11 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
     }
 
     #! Returns a NatsDataProvider for this connection
+    /** The data provider connects with the connection's URL and options, so a \c natss connection gives a data
+        provider that requires TLS and verifies the server in the same way
+    */
     AbstractDataProvider getDataProvider(*hash<auto> constructor_options) {
-        return new NatsDataProvider(orig_opts + {"url": url} + constructor_options);
+        return new NatsDataProvider(opts + {"url": url} + constructor_options);
     }
 
     #! Returns the ConnectionSchemeInfo
@@ -146,21 +149,13 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
         children_can_support_observers = True;
     }
 
-    #! Returns NATS connection options including auth from connection options
+    #! Returns the client options of the connection: the URL, the authentication options and the TLS options
+    /** The process-wide TLS verification mode is read here, when the client connects
+
+        @see @ref Nats::NatsHelper::getConnectionOptions() "NatsHelper::getConnectionOptions()"
+    */
     private hash<NatsConnectionOptions> getNatsConnectionOptions() {
-        hash<NatsConnectionOptions> conn_opts(<NatsConnectionOptions>{
-            "url": url,
-        });
-        if (orig_opts.token) {
-            conn_opts.token = orig_opts.token;
-        }
-        if (orig_opts.username) {
-            conn_opts.username = orig_opts.username;
-        }
-        if (orig_opts.password) {
-            conn_opts.password = orig_opts.password;
-        }
-        return conn_opts;
+        return NatsHelper::getConnectionOptions(url, opts);
     }
 
     #! Returns the underlying connection object
@@ -168,27 +163,33 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
         return new Qore::Nats::NatsConnection(getNatsConnectionOptions());
     }
 
-    #! Returns a ping hash for the connection
-    private hash<PingInfo> pingImpl() {
-        hash<PingInfo> rv;
-        date start = now_us();
-        try {
-            Qore::Nats::NatsConnection conn(getNatsConnectionOptions());
-            on_exit conn.close();
-            rv.ok = True;
-            rv.time = now_us() - start;
-            rv.info = "OK";
-        } catch (hash<ExceptionInfo> ex) {
-            rv.ok = False;
-            rv.time = now_us() - start;
-            rv.info = sprintf("%s: %s", ex.err, ex.desc);
-        }
-        return rv;
+    #! Pings the server: connects a client and closes it
+    /** @throw NATS-CONNECTION-ERROR the client cannot connect; the error is the result of the ping (see
+        @ref ConnectionProvider::AbstractConnection::ping() "AbstractConnection::ping()")
+    */
+    private pingImpl() {
+        Qore::Nats::NatsConnection conn(getNatsConnectionOptions());
+        conn.close();
     }
 }
 
-#! Connection class for TLS NATS connections (tls://)
-/** @since NatsDataProvider 1.0
+#! Connection class for TLS NATS connections (natss://)
+/** A \c natss connection requires TLS: it fails if the server does not support TLS or if the TLS handshake fails,
+    and it sends nothing, such as a credential, to the server before the TLS session is established.
+
+    The \c ssl_verify_cert connection option sets the verification of the server: @ref True "True": the certificate
+    chain and the host name of the server are verified; @ref False "False": the server is not verified; if it is not
+    set, the process-wide TLS verification mode applies (see
+    @ref Qore::set_global_tls_verify_mode() "set_global_tls_verify_mode()"), which verifies the server by default.
+    The certificate chain is verified with the CA certificates in the \c ssl_ca_file option if it is set, otherwise
+    with the system's default CA certificates (which honor the \c SSL_CERT_FILE and \c SSL_CERT_DIR environment
+    variables).  The \c ssl_cert_path and \c ssl_key_path options give a client certificate for mutual TLS.
+
+    Supports the options from @ref NatsDataProvider::ConstructorOptions
+
+    @see @ref natsdataprovider_tls
+
+    @since NatsDataProvider 1.0
 */
 public class NatsTlsConnectionProvider inherits NatsConnectionProvider {
     public {
@@ -199,7 +200,10 @@ public class NatsTlsConnectionProvider inherits NatsConnectionProvider {
             "short_desc": "A TLS-encrypted connection to a NATS server",
             "desc": "A TLS-encrypted connection to a NATS messaging server.\n\n"
                 "Provides the same messaging capabilities as the plaintext connection "
-                "with transport-layer encryption for secure communication.",
+                "with transport-layer encryption for secure communication.\n\n"
+                "The connection fails if TLS cannot be established, and nothing is sent to the "
+                "server before the TLS session is established. The server's certificate is "
+                "verified unless verification is turned off.",
             "cls": Class::forName("NatsDataProvider::NatsTlsConnectionProvider"),
             "schemes": {
                 "natss": True,
@@ -207,8 +211,45 @@ public class NatsTlsConnectionProvider inherits NatsConnectionProvider {
             "base_scheme_map": {
                 "tls": "natss",
             },
-            "options": NatsConnectionProvider::ConnectionScheme.options,
+            "options": NatsConnectionProvider::ConnectionScheme.options + TlsOptions,
         });
+
+        #! The TLS options of the connection
+        const TlsOptions = {
+            "ssl_ca_file": <ConnectionOptionInfo>{
+                "display_name": "SSL CA file",
+                "short_desc": "The CA certificates that verify the server",
+                "type": "string",
+                "desc": "The path to a file with the CA certificates in PEM format that verify the server's "
+                    "certificate; if not set, the system's default CA certificates are used",
+                "subst_env_vars": True,
+            },
+            "ssl_cert_path": <ConnectionOptionInfo>{
+                "display_name": "SSL certificate location",
+                "short_desc": "The location of the X.509 client certificate to use",
+                "type": "string",
+                "desc": "The path to an X.509 client certificate file in PEM format for mutual TLS; must be used "
+                    "together with `ssl_key_path`",
+                "subst_env_vars": True,
+            },
+            "ssl_key_path": <ConnectionOptionInfo>{
+                "display_name": "SSL key location",
+                "short_desc": "The location of the private key file",
+                "type": "string",
+                "desc": "The path to the private key file in PEM format for the X.509 client certificate; must be "
+                    "used together with `ssl_cert_path`",
+                "subst_env_vars": True,
+            },
+            # no default value: without it, the process-wide TLS verification mode applies
+            "ssl_verify_cert": <ConnectionOptionInfo>{
+                "display_name": "SSL verify certificate",
+                "short_desc": "If true then server certificates will be verified",
+                "type": "bool",
+                "desc": "If `True`, the certificate chain and the host name of the server are verified; if "
+                    "`False`, the server is not verified; if not set, the process-wide TLS verification mode "
+                    "applies, which verifies the server by default",
+            },
+        };
     }
 
     #! Creates the NatsTlsConnectionProvider object

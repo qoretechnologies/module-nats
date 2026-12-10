@@ -771,6 +771,11 @@ module NatsJetStreamDataProvider {
 
     @section natsjetstreamdataprovider_v1_0 NatsJetStreamDataProvider Module Version 1.0
     - initial release
+    - a data provider with a \c natss:// or \c tls:// URL requires TLS and verifies the server's certificate under
+      the \c ssl_verify_cert option or the process-wide TLS verification mode, with the new \c ssl_ca_file,
+      \c ssl_cert_path and \c ssl_key_path options (see
+      @ref Nats::NatsHelper::getConnectionOptions() "NatsHelper::getConnectionOptions()",
+      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 */
 
 #! Contains all public definitions in the NatsJetStreamDataProvider module

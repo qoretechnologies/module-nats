@@ -132,6 +132,136 @@ public class NatsHelper {
 
         return result;
     }
+
+    #! Returns the client options for a connection to the given URL with the given authentication and TLS options
+    /** A URL with the \c natss or \c tls scheme requires TLS: the client options make the connection fail if the
+        server does not support TLS or if the TLS handshake fails, and nothing, such as a credential, is sent to the
+        server before the TLS session is established; the URL in the client options has the \c tls scheme.
+
+        The certificate of the server is verified as by the other TLS connections of %Qore: if \c ssl_verify_cert is
+        @ref True "True", the certificate chain and the host name of the server are verified; if it is
+        @ref False "False", the server is not verified; if it is not set, the process-wide TLS verification mode
+        applies (see @ref Qore::set_global_tls_verify_mode() "set_global_tls_verify_mode()"), which verifies the
+        server by default.  The certificate chain is verified with the CA certificates of \c ssl_ca_file if it is set,
+        otherwise with the default CA certificates of the system (which honor the \c SSL_CERT_FILE and
+        \c SSL_CERT_DIR environment variables).
+
+        @param url the URL of the server: \c nats://host[:port], \c natss://host[:port], \c tls://host[:port] or
+        \c host[:port]
+        @param opts the options:
+        - \c token: the authentication token
+        - \c username: the user name for authentication
+        - \c password: the password for authentication
+        - \c ssl_ca_file: the path to a file with the CA certificates in PEM format that verify the server's
+          certificate
+        - \c ssl_cert_path: the path to the X.509 client certificate file in PEM format for mutual TLS; requires
+          \c ssl_key_path
+        - \c ssl_key_path: the path to the private key file in PEM format of the client certificate; requires
+          \c ssl_cert_path
+        - \c ssl_verify_cert: @ref True "True": verify the server; @ref False "False": do not verify the server;
+          not set: the process-wide TLS verification mode applies
+
+        @return the client options for @ref Qore::Nats::NatsConnection::constructor(hash<NatsConnectionOptions>)
+        "NatsConnection::constructor()"
+
+        @throw NATS-OPTION-ERROR a TLS option was given with a URL that does not require TLS; \c ssl_verify_cert is
+        not a boolean value; only one of \c ssl_cert_path and \c ssl_key_path was given
+
+        @since NatsUtil 1.0
+    */
+    static hash<NatsConnectionOptions> getConnectionOptions(string url, *hash<auto> opts) {
+        bool tls;
+        *list<*string> m = (url =~ x/^([a-z][a-z0-9+.-]*):\/\/(.*)$/is);
+        if (m) {
+            string scheme = m[0].lwr();
+            if (scheme == "natss" || scheme == "tls") {
+                tls = True;
+                # the client library and its sandbox checks know the "tls" scheme
+                url = "tls://" + m[1];
+            }
+        }
+
+        hash<NatsConnectionOptions> rv(<NatsConnectionOptions>{
+            "url": url,
+        });
+        if (opts.token) {
+            rv.token = opts.token;
+        }
+        if (opts.username) {
+            rv.username = opts.username;
+        }
+        if (opts.password) {
+            rv.password = opts.password;
+        }
+
+        if (!tls) {
+            foreach string key in (TlsOptionKeys) {
+                if (exists opts{key}) {
+                    throw "NATS-OPTION-ERROR", sprintf("option %y requires TLS, but URL %y does not use TLS (use "
+                        "the \"natss\" or \"tls\" scheme)", key, NatsHelper::getSafeUrl(url));
+                }
+            }
+            return rv;
+        }
+
+        hash<NatsTlsOptions> tls_opts();
+        if (opts.ssl_ca_file) {
+            tls_opts.ca_cert = opts.ssl_ca_file;
+        }
+        if ((exists opts.ssl_cert_path) != (exists opts.ssl_key_path)) {
+            throw "NATS-OPTION-ERROR", "the \"ssl_cert_path\" and \"ssl_key_path\" options must be given together";
+        }
+        if (opts.ssl_cert_path) {
+            tls_opts.client_cert = opts.ssl_cert_path;
+            tls_opts.client_key = opts.ssl_key_path;
+        }
+        if (NatsHelper::verifyServer(opts.ssl_verify_cert)) {
+            # verify the host name also with a client library that does not verify it by default; a URL that names
+            # more than one server leaves the host names to the client library
+            if (url !~ /,/) {
+                *string host = parse_url(url).host;
+                if (host.val()) {
+                    tls_opts.expected_hostname = host;
+                }
+            }
+        } else {
+            tls_opts.skip_verify = True;
+        }
+        rv.tls = tls_opts;
+        return rv;
+    }
+
+    #! Returns True if the server's certificate must be verified
+    /** @param ssl_verify_cert the \c ssl_verify_cert option: @ref True "True" or @ref False "False" sets the
+        verification explicitly; if not set, the process-wide TLS verification mode applies
+
+        @throw NATS-OPTION-ERROR \a ssl_verify_cert is not a boolean value
+    */
+    private static bool verifyServer(auto ssl_verify_cert) {
+        if (exists ssl_verify_cert) {
+            if (ssl_verify_cert.typeCode() != NT_BOOLEAN) {
+                throw "NATS-OPTION-ERROR", sprintf("the \"ssl_verify_cert\" option must be a boolean value; got "
+                    "type %y", ssl_verify_cert.type());
+            }
+            return ssl_verify_cert;
+        }
+%ifdef HAVE_GLOBAL_TLS_VERIFY_MODE
+        return get_global_tls_verify_mode() == TlsVerifyMode::Strict;
+%else
+        # without a process-wide TLS verification mode, the server is verified
+        return True;
+%endif
+    }
+
+    #! Returns the URL without a password
+    private static string getSafeUrl(string url) {
+        return regex_subst(url, "^([^/]*//[^:@/]*):[^@/]*@", "$1:<masked>@");
+    }
+
+    public {
+        #! The options that configure TLS in @ref getConnectionOptions()
+        const TlsOptionKeys = ("ssl_ca_file", "ssl_cert_path", "ssl_key_path", "ssl_verify_cert");
+    }
 }
 
 } # namespace Nats

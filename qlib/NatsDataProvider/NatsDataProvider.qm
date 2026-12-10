@@ -204,6 +204,23 @@ module NatsDataProvider {
     - \c nats://host:port — plaintext NATS
     - \c natss://host:port — TLS-encrypted NATS
 
+    @section natsdataprovider_tls TLS
+
+    A \c natss connection (@ref NatsDataProvider::NatsTlsConnectionProvider "NatsTlsConnectionProvider"), and a
+    data provider with a \c natss:// or \c tls:// URL, requires TLS: it fails if the server does not support TLS or
+    if the TLS handshake fails, and it sends nothing, such as a credential, to the server before the TLS session is
+    established.
+
+    The server's certificate is verified as by the other TLS connections of %Qore:
+    - \c ssl_verify_cert: @ref True "True": the certificate chain and the host name of the server are verified;
+      @ref False "False": the server is not verified; not set: the process-wide TLS verification mode applies (see
+      @ref Qore::set_global_tls_verify_mode() "set_global_tls_verify_mode()"), which verifies the server by default
+    - \c ssl_ca_file: the path to a file with the CA certificates in PEM format that verify the server's certificate;
+      if not set, the system's default CA certificates are used (which honor the \c SSL_CERT_FILE and
+      \c SSL_CERT_DIR environment variables)
+    - \c ssl_cert_path and \c ssl_key_path: the paths to a client certificate and its private key in PEM format for
+      mutual TLS
+
     @anchor natsdataprovider_relnotes
 
     @subpage natsdataproviderreleasenotes
@@ -213,6 +230,10 @@ module NatsDataProvider {
 
     @section natsdataprovider_v1_0 NatsDataProvider Module Version 1.0
     - initial release
+    - \c natss connections and data providers with a \c natss:// or \c tls:// URL require TLS and verify the
+      server's certificate under the \c ssl_verify_cert option or the process-wide TLS verification mode, with the
+      new \c ssl_ca_file, \c ssl_cert_path and \c ssl_key_path options (see @ref natsdataprovider_tls,
+      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 */
 
 #! Contains all public definitions in the NatsDataProvider module
