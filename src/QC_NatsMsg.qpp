@@ -601,6 +601,8 @@ hashdecl Qore::Nats::NatsConnectionStats {
 */
 hashdecl Qore::Nats::NatsConnectionInfo {
     //! The URL of the server currently connected to; its user information is replaced with \c "<masked>"
+    /** It keeps the scheme of the configured URL of the server (not the scheme rule of the \c servers key)
+    */
     *string connected_url;
 
     //! The server ID of the connected server

@@ -115,6 +115,48 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
         return "nats";
     }
 
+    #! Returns information about the connection
+    /** Without the \c with_passwords option, the user information of the URL is masked in \c url (see
+        getShownUrl()), and a token in the user name position (a user name without a password) is removed from
+        \c url_hash, as a password is
+
+        @since NatsDataProvider 1.1
+    */
+    hash<ConnectionInfo> getInfo(*hash<auto> opts) {
+        hash<ConnectionInfo> h = AbstractConnectionWithInfo::getInfo(opts);
+        if (!opts.with_passwords) {
+            if (exists h.url_hash.username && !exists h.url_hash.password) {
+                # the user name alone is a token
+                delete h.url_hash.username;
+            }
+        }
+        return h;
+    }
+
+    #! Raises the error of a connection that does not support the polling API, with the safe URL
+    Qore::AbstractPollOperation startPollConnect(*Logger::LoggerInterface logger) {
+        throw "UNSUPPORTED", sprintf("connection %y (%s) does not support the polling API", name, getSafeUrl());
+    }
+
+    #! Raises the error of a connection that does not support the async request API, with the safe URL
+    Qore::AbstractPollOperation startPollRequest(string method, string path, auto body, *hash<auto> headers,
+            *Logger::LoggerInterface logger) {
+        throw "UNSUPPORTED", sprintf("connection %y (%s) does not support the async request API", name,
+            getSafeUrl());
+    }
+
+    #! Returns the URL that the connection shows, with its user information masked
+    /** Used for getSafeUrl(), the \c url of the information and the ping results; the user information of a NATS URL
+        is masked whole, as a user name alone, as in \c nats://TOKEN@host, is a token for the NATS client
+
+        @see @ref Nats::NatsHelper::getSafeUrl() "NatsHelper::getSafeUrl()"
+
+        @since NatsDataProvider 1.1
+    */
+    private string getShownUrl() {
+        return NatsHelper::getSafeUrl(url);
+    }
+
     #! Returns @ref True, as this connection class returns a data provider with the @ref getDataProvider() method
     bool hasDataProvider() {
         return True;

@@ -27,7 +27,7 @@
 %allow-weak-references
 
 %requires(reexport) DataProvider
-%requires(reexport) ConnectionProvider
+%requires(reexport) ConnectionProvider >= 3.1
 # the TLS and credential handling of version 1.1 (qoretechnologies/qore#9169)
 %requires nats >= 1.1
 %requires NatsUtil >= 1.1
@@ -236,6 +236,10 @@ module NatsDataProvider {
       <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
     - connection errors no longer include credentials: the user information of a URL is masked in every message
       that names it, and the \c token option is sensitive
+      (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - the NATS connections no longer show a token given in the user name position of their URL: the user
+      information is masked in the safe URL, the information and the ping results of the connection, and a token is
+      not in its \c url_hash; the module requires ConnectionProvider 3.1 or later
       (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 
     @section natsdataprovider_v1_0 NatsDataProvider Module Version 1.0

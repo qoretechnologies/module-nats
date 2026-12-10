@@ -687,12 +687,14 @@ public class NatssTlsTest inherits QUnit::Test {
     const RawTlsSchemes = ("natss", "tls", "NATSS", "TLS");
 
     #! The ways a raw connection is given its server URL
-    const RawForms = ("string", "url", "servers", "list");
+    const RawForms = ("string", "url", "servers", "list", "list-last");
 
     #! Creates a raw Nats::NatsConnection with no tls options and the token
     /** @param form how the URL is given: \c string: the URL constructor with the token in the URL; \c url: the
         \c url option; \c servers: the \c servers option; \c list: the \c servers option with a second server with
-        the plain \c nats scheme
+        the plain \c nats scheme; \c list-last: the \c servers option with a first server with the plain \c nats
+        scheme, which refuses connections, so that the client connects to the server of the URL; any TLS server of
+        the list requires TLS for all
         @param url the URL
     */
     private NatsConnection rawConnect(string form, string url) {
@@ -706,24 +708,31 @@ public class NatssTlsTest inherits QUnit::Test {
             case "list":
                 return new NatsConnection(<NatsConnectionOptions>{"servers": (url, "nats://127.0.0.1:1"),
                     "token": token, "no_randomize": True});
+            case "list-last":
+                return new NatsConnection(<NatsConnectionOptions>{"servers": ("nats://127.0.0.1:1", url),
+                    "token": token, "no_randomize": True});
         }
         throw "NATS-TEST-ERROR", sprintf("unknown form %y", form);
     }
 
     #! A raw connection with a TLS URL and no tls options sends nothing to a server that does not offer TLS
     rawNoTlsServerTest() {
+        # white space before the URL, which the client ignores: each character that it takes as white space
+        list<string> prefixes = ("", " \t", "\n", "\r\n", "\r", chr(11), chr(12));
         foreach string scheme in (RawTlsSchemes) {
             foreach string form in (RawForms) {
-                hash<auto> rec = recordClient(False, sub (string url) {
-                    NatsConnection conn = rawConnect(form, url);
-                    conn.close();
-                }, scheme);
-                string desc = sprintf("%s URL as %s", scheme, form);
-                assertTrue(rec.accepted, desc);
-                assertEq("NATS-CONNECTION-ERROR", rec.err, desc);
-                checkNoCredential(rec.data, desc);
-                # the client sent nothing at all
-                assertEq(0, rec.data.size(), desc);
+                foreach string prefix in (prefixes) {
+                    hash<auto> rec = recordClient(False, sub (string url) {
+                        NatsConnection conn = rawConnect(form, prefix + url);
+                        conn.close();
+                    }, scheme);
+                    string desc = sprintf("%s URL as %s with prefix %y", scheme, form, prefix);
+                    assertTrue(rec.accepted, desc);
+                    assertEq("NATS-CONNECTION-ERROR", rec.err, desc);
+                    checkNoCredential(rec.data, desc);
+                    # the client sent nothing at all
+                    assertEq(0, rec.data.size(), desc);
+                }
             }
         }
     }

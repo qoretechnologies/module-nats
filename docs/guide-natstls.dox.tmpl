@@ -34,12 +34,16 @@ NatsConnection conn("natss://nats.example.com:4222");
       servers with different hosts are refused with \c NATS-TLS-ERROR, as their names cannot be verified (give the
       \c tls option with \c expected_hostname instead)
 
-    The server URLs that @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()",
-    @ref Qore::Nats::NatsConnection::getDiscoveredServers() "NatsConnection::getDiscoveredServers()" and the
-    connection information return have the \c tls:// scheme if the client requires TLS (the \c tls option, or a
-    \c tls:// or \c natss:// URL or server): TLS is then guaranteed for every server, also the discovered ones.
-    Otherwise they have the \c nats:// scheme, also when a server requires TLS and the connection uses it, as the
-    client would connect to another server without TLS: the scheme never claims more than the client guarantees.
+    The server URLs that @ref Qore::Nats::NatsConnection::getServers() "NatsConnection::getServers()" and
+    @ref Qore::Nats::NatsConnection::getDiscoveredServers() "NatsConnection::getDiscoveredServers()" return (and
+    the \c servers and \c discovered_servers keys of the connection information) have the \c tls:// scheme if the
+    client requires TLS (the \c tls option, or a \c tls:// or \c natss:// URL or server): TLS is then guaranteed
+    for every server, also the discovered ones.  Otherwise they have the \c nats:// scheme, also when a server
+    requires TLS and the connection uses it, as the client would connect to another server without TLS: the scheme
+    never claims more than the client guarantees.  The connected URL
+    (@ref Qore::Nats::NatsConnection::getConnectedUrl() "NatsConnection::getConnectedUrl()" and the
+    \c connected_url key of the connection information) keeps the scheme of the configured URL of the server, so
+    it does not tell if TLS is guaranteed.
 
     @section natstls_options TLS Options
 
