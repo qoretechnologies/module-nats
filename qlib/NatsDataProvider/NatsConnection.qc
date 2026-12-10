@@ -116,21 +116,19 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
     }
 
     #! Returns information about the connection
-    /** Without the \c with_passwords option, the user information of the URL is masked in \c url (see
-        getSafeUrl(hash)), a token in the user name position (a user name without a password) is removed from
-        \c url_hash, as a password is, and the \c protocol of \c url_hash is masked if it holds user information
-        (given before the scheme separator); getInfoAsData(), getExtendedInfo() and getExtendedInfoAsData() give the
-        same
+    /** Without the \c with_passwords option, no part of the user information of the URL is shown, as in its safe
+        URL: it is masked in \c url (see getSafeUrl(hash)), the user name is removed from \c url_hash (the base
+        class removes the password; a user name alone is a token), and the \c protocol of \c url_hash is masked if it
+        holds user information (given before the scheme separator); getInfoAsData(), getExtendedInfo() and
+        getExtendedInfoAsData() give the same
 
         @since NatsDataProvider 1.1
     */
     hash<ConnectionInfo> getInfo(*hash<auto> opts) {
         hash<ConnectionInfo> h = AbstractConnectionWithInfo::getInfo(opts);
         if (!opts.with_passwords) {
-            if (exists h.url_hash.username && !exists h.url_hash.password) {
-                # the user name alone is a token
-                delete h.url_hash.username;
-            }
+            # the user name alone is a token, and the user information is masked whole in the safe URL
+            delete h.url_hash.username;
             if (h.url_hash.protocol =~ /@/) {
                 # user information before the scheme separator
                 h.url_hash.protocol = "<masked>";
