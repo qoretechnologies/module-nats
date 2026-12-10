@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21...3.31)
 project(qore-nats-module)
 
 set(VERSION_MAJOR 1)
-set(VERSION_MINOR 0)
+set(VERSION_MINOR 1)
 set(VERSION_PATCH 0)
 
 set(PROJECT_VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}")
@@ -175,6 +175,8 @@ set(QORE_DOX_TMPL_SRC
 )
 
 add_library(${module_name} MODULE ${CPP_SRC} ${QPP_SOURCES})
+# the version that the module reports is the project version
+target_compile_definitions(${module_name} PRIVATE QORE_NATS_MODULE_VERSION="${PROJECT_VERSION}")
 
 include_directories(${CMAKE_SOURCE_DIR}/src)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})

@@ -330,7 +330,8 @@ int NatsConnection::status() [flags=RET_VALUE_ONLY] {
 }
 
 //! Returns the URL of the currently connected server
-/** @return the connected server URL
+/** @return the connected server URL; its user information (a user name, a password or a token) is replaced with
+    \c "<masked>", so that the URL can be logged; the scheme, host and port are kept
 
     @throw NATS-CONNECTION-ERROR if not connected
 

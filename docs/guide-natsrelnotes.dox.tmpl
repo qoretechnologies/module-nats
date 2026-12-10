@@ -4,6 +4,21 @@
 
     @tableofcontents
 
+    @section nats_v1_1 nats Module Version 1.1
+    - \c natss connections and data providers with a \c natss:// or \c tls:// URL require TLS, so that nothing
+      is sent to a server before the TLS session is established, and verify the server's certificate under the
+      \c ssl_verify_cert option or the process-wide TLS verification mode, with the new \c ssl_ca_file,
+      \c ssl_cert_path and \c ssl_key_path options (see @ref natsdp_tls,
+      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - a @ref Qore::Nats::NatsConnection "NatsConnection" with a \c tls:// or \c natss:// server URL always uses TLS
+      and verifies the server, also without the \c tls option, and the network check of sandboxed code applies to
+      the host and port of such a URL (see @ref natstls_url,
+      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - connection errors no longer include credentials: the user information of a URL is masked in every message that
+      names it, and in the connected URL that @ref Qore::Nats::NatsConnection::getConnectedUrl() "getConnectedUrl()"
+      and @ref Qore::Nats::NatsConnection::getConnectionInfo() "getConnectionInfo()" return
+      (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+
     @section nats_v1_0 nats Module Version 1.0
     - corrected consumer acknowledgment policy conversion to preserve the public Qore constants while
       selecting the matching nats.c policy; explicit acknowledgments no longer select cumulative acknowledgments
@@ -21,15 +36,4 @@
       (<a href="https://github.com/qoretechnologies/qore/issues/7561">qore#7561</a>)
     - the module's action, option and field names are in sentence case
       (<a href="https://github.com/qoretechnologies/qore/issues/7749">qore#7749</a>)
-    - \c natss connections and data providers with a \c natss:// or \c tls:// URL require TLS, so that nothing
-      is sent to a server before the TLS session is established, and verify the server's certificate under the
-      \c ssl_verify_cert option or the process-wide TLS verification mode, with the new \c ssl_ca_file,
-      \c ssl_cert_path and \c ssl_key_path options (see @ref natsdp_tls,
-      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
-    - a @ref Qore::Nats::NatsConnection "NatsConnection" with a \c tls:// or \c natss:// server URL always uses TLS
-      and verifies the server, also without the \c tls option, and the network check of sandboxed code applies to
-      the host and port of such a URL (see @ref natstls_url,
-      <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
-    - connection errors no longer include credentials: the user information of a URL is masked in every message that
-      names it (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
 */

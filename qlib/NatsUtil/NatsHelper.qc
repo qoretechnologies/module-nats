@@ -167,7 +167,7 @@ public class NatsHelper {
         @throw NATS-OPTION-ERROR a TLS option was given with a URL that does not require TLS; \c ssl_verify_cert is
         not a boolean value; only one of \c ssl_cert_path and \c ssl_key_path was given
 
-        @since NatsUtil 1.0
+        @since NatsUtil 1.1
     */
     static hash<NatsConnectionOptions> getConnectionOptions(string url, *hash<auto> opts) {
         bool tls;
@@ -257,6 +257,8 @@ public class NatsHelper {
     /** The user information (a user name, a password or a token: everything before the last \c "@" of a server, as
         the C client parses it) is replaced with \c "<masked>"; the scheme, host and port are kept, as in the error
         messages of the binary module
+
+        @since NatsUtil 1.1
     */
     static string getSafeUrl(string url) {
         list<string> rv = ();

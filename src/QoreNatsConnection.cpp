@@ -1235,7 +1235,8 @@ QoreStringNode* QoreNatsConnection::getConnectedUrl(ExceptionSink* xsink) {
         nats_error(xsink, "NATS-CONNECTION-ERROR", s, "failed to get connected URL");
         return nullptr;
     }
-    return new QoreStringNode(buf);
+    // the C client returns the URL with the user information that it was given
+    return new QoreStringNode(nats_safe_url(buf));
 }
 
 QoreStringNode* QoreNatsConnection::getServerId(ExceptionSink* xsink) {
@@ -1512,7 +1513,8 @@ QoreHashNode* QoreNatsConnection::getConnectionInfo(ExceptionSink* xsink) {
     // connected_url
     char url_buf[512];
     if (natsConnection_GetConnectedUrl(conn, url_buf, sizeof(url_buf)) == NATS_OK) {
-        h->setKeyValue("connected_url", new QoreStringNode(url_buf), xsink);
+        // the C client returns the URL with the user information that it was given
+        h->setKeyValue("connected_url", new QoreStringNode(nats_safe_url(url_buf)), xsink);
         if (*xsink) {
             return nullptr;
         }

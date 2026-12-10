@@ -28,11 +28,12 @@
 
 %requires(reexport) DataProvider
 %requires(reexport) ConnectionProvider
-%requires nats
-%requires NatsUtil
+# the TLS and credential handling of version 1.1 (qoretechnologies/qore#9169)
+%requires nats >= 1.1
+%requires NatsUtil >= 1.1
 
 module NatsDataProvider {
-    version = "1.0";
+    version = "1.1";
     desc = "User module providing a data provider API for NATS messaging";
     author = "Qore Technologies, s.r.o.";
     url = "https://github.com/qoretechnologies/module-nats";
@@ -228,12 +229,16 @@ module NatsDataProvider {
 
 /** @page natsdataproviderreleasenotes NatsDataProvider Release Notes
 
-    @section natsdataprovider_v1_0 NatsDataProvider Module Version 1.0
-    - initial release
+    @section natsdataprovider_v1_1 NatsDataProvider Module Version 1.1
     - \c natss connections and data providers with a \c natss:// or \c tls:// URL require TLS and verify the
       server's certificate under the \c ssl_verify_cert option or the process-wide TLS verification mode, with the
       new \c ssl_ca_file, \c ssl_cert_path and \c ssl_key_path options (see @ref natsdataprovider_tls,
       <a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+    - connection errors no longer include credentials: the user information of a URL is masked in every message
+      that names it (<a href="https://github.com/qoretechnologies/qore/issues/9169">qore#9169</a>)
+
+    @section natsdataprovider_v1_0 NatsDataProvider Module Version 1.0
+    - initial release
 */
 
 #! Contains all public definitions in the NatsDataProvider module
