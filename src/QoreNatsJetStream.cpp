@@ -1611,7 +1611,7 @@ QoreNatsKVStore* QoreNatsJetStream::keyValue(const char* bucket, ExceptionSink* 
             "failed to open KV bucket '%s'", bucket);
         return nullptr;
     }
-    return new QoreNatsKVStore(kv);
+    return new QoreNatsKVStore(kv, max_message_size);
 }
 
 QoreNatsKVStore* QoreNatsJetStream::createKeyValue(const QoreHashNode* config,
@@ -1674,7 +1674,7 @@ QoreNatsKVStore* QoreNatsJetStream::createKeyValue(const QoreHashNode* config,
         nats_error(xsink, "NATS-KV-ERROR", s, "failed to create KV bucket");
         return nullptr;
     }
-    return new QoreNatsKVStore(kv);
+    return new QoreNatsKVStore(kv, max_message_size);
 }
 
 int QoreNatsJetStream::deleteKeyValue(const char* bucket, ExceptionSink* xsink) {

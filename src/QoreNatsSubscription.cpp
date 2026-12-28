@@ -26,6 +26,16 @@
 
 #include "QoreNatsSubscription.h"
 
+#include <cstring>
+
+static void terminate_if_jetstream(natsMsg* msg) {
+    const char* reply = natsMsg_GetReply(msg);
+    if (reply && !strncmp(reply, "$JS.ACK.", 8)) {
+        // Settle the oversized JetStream message as terminated so the server does not redeliver it
+        natsMsg_Term(msg, nullptr);
+    }
+}
+
 QoreNatsSubscription::QoreNatsSubscription(natsSubscription* sub, int64 max_message_size)
         : sub(sub), max_message_size(max_message_size) {
 }
@@ -56,6 +66,16 @@ QoreHashNode* QoreNatsSubscription::nextMsg(int64 timeout_ms, ExceptionSink* xsi
         return nullptr;
     }
 
+    if (!deferred_oversize_lens.empty()) {
+        int data_len = deferred_oversize_lens.front();
+        deferred_oversize_lens.pop_front();
+        setLastMsg(nullptr);
+        xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+            "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+            data_len, max_message_size);
+        return nullptr;
+    }
+
     int64 remaining_ms = timeout_ms;
     bool infinite = (timeout_ms < 0);
 
@@ -75,7 +95,9 @@ QoreHashNode* QoreNatsSubscription::nextMsg(int64 timeout_ms, ExceptionSink* xsi
             if (max_message_size > 0) {
                 int data_len = natsMsg_GetDataLength(msg);
                 if (data_len > max_message_size) {
+                    terminate_if_jetstream(msg);
                     natsMsg_Destroy(msg);
+                    setLastMsg(nullptr);
                     xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
                         "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
                         data_len, max_message_size);
@@ -165,6 +187,16 @@ QoreListNode* QoreNatsSubscription::fetch(int batch, int64 timeout_ms, Exception
         return nullptr;
     }
 
+    if (!deferred_oversize_lens.empty()) {
+        int data_len = deferred_oversize_lens.front();
+        deferred_oversize_lens.pop_front();
+        setLastMsg(nullptr);
+        xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+            "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+            data_len, max_message_size);
+        return nullptr;
+    }
+
     int64 remaining_ms = timeout_ms;
 
     while (true) {
@@ -186,11 +218,11 @@ QoreListNode* QoreNatsSubscription::fetch(int batch, int64 timeout_ms, Exception
                 if (max_message_size > 0) {
                     int data_len = natsMsg_GetDataLength(list.Msgs[i]);
                     if (data_len > max_message_size) {
-                        natsMsgList_Destroy(&list);
-                        xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
-                            "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
-                            data_len, max_message_size);
-                        return nullptr;
+                        terminate_if_jetstream(list.Msgs[i]);
+                        natsMsg_Destroy(list.Msgs[i]);
+                        list.Msgs[i] = nullptr;
+                        deferred_oversize_lens.push_back(data_len);
+                        continue;
                     }
                 }
                 if (lastMsg) {
@@ -207,6 +239,18 @@ QoreListNode* QoreNatsSubscription::fetch(int batch, int64 timeout_ms, Exception
                 result->push(h, xsink);
             }
             natsMsgList_Destroy(&list);
+            if (!result->empty()) {
+                return result.release();
+            }
+            if (!deferred_oversize_lens.empty()) {
+                int data_len = deferred_oversize_lens.front();
+                deferred_oversize_lens.pop_front();
+                setLastMsg(nullptr);
+                xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                    "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                    data_len, max_message_size);
+                return nullptr;
+            }
             return result.release();
         }
 

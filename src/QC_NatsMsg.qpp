@@ -247,19 +247,20 @@ hashdecl Qore::Nats::NatsConnectionOptions {
     //! Size of the backing buffer used during reconnect (bytes)
     *int reconnect_buf_size;
 
-    //! Maximum number of pending messages per subscription
+    //! Maximum number of pending messages per subscription (0 = nats.c default; max 2147483647)
     *int max_pending_msgs;
 
-    //! Maximum number of pending bytes per subscription
+    //! Maximum number of pending bytes per subscription (0 = nats.c default)
     *int max_pending_bytes;
 
-    //! Maximum size in bytes of a single received message payload (0 or NOTHING = no limit)
+    //! Maximum size in bytes of a single received message payload or KV entry value (0 or NOTHING = no limit)
     /** Note: \c nats.c does not offer a wire-level limit on the size of a single incoming message before
-        buffering it in the C client; this limit is enforced when a message is delivered from \c nats.c
-        (in subscriptions, request replies, and JetStream message reads), raising \c NATS-MESSAGE-TOO-LARGE
-        without copying the payload into %Qore. Use \c max_pending_bytes and \c max_pending_msgs to bound
-        \c nats.c's per-subscription receive buffer; outgoing message size is bounded by the server's
-        \c max_payload limit.
+        buffering it in the C client; this limit is enforced when a message or KV entry is delivered from
+        \c nats.c (in subscriptions, request replies, JetStream message reads, and Key-Value store \c get(),
+        \c history(), and \c watch() reads), raising \c NATS-MESSAGE-TOO-LARGE without copying the payload into
+        %Qore. Oversized JetStream messages received on a subscription are settled with \c natsMsg_Term() so the
+        server does not redeliver them. Use \c max_pending_bytes and \c max_pending_msgs to bound \c nats.c's
+        per-subscription receive buffer; outgoing message size is bounded by the server's \c max_payload limit.
     */
     *int max_message_size;
 

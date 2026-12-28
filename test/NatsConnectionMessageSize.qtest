@@ -200,6 +200,24 @@ class MockNatsServer {
     }
 }
 
+class NatsTestQueueObserver inherits DataProvider::Observer {
+    private {
+        Queue q;
+        string expected_event;
+    }
+
+    constructor(Queue q, string expected_event) {
+        self.q = q;
+        self.expected_event = expected_event;
+    }
+
+    update(string event_id, hash<auto> data) {
+        if (event_id == expected_event) {
+            q.push(data.data);
+        }
+    }
+}
+
 public class NatsConnectionMessageSizeTest inherits QUnit::Test {
     private {
         const Limit = 256;
@@ -210,6 +228,10 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
         addTestCase("subscription max_message_size boundary and post-refusal state", \subscriptionBoundaryTest());
         addTestCase("request/reply max_message_size boundary and post-refusal state", \requestReplyBoundaryTest());
         addTestCase("zero limit allows arbitrary payload size", \unlimitedZeroTest());
+        addTestCase("channel subscription and provider survive oversize and slow consumer",
+            \channelAndProviderSurviveTest());
+        addTestCase("live broker JetStream push/pull, batch fetch, KV, and reconnect",
+            \liveBrokerJetStreamAndKvTest());
         set_return_value(main());
     }
 
@@ -272,6 +294,30 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
             });
         });
 
+        # S2: max_pending_msgs above INT_MAX (2147483647) must be refused instead of silently truncated
+        int over_int_max = 4294967297;
+        assertThrows("CONNECTION-OPTION-ERROR", sub () {
+            new NatsConnectionProvider("nats-overflow", "test", "nats://127.0.0.1:4222", {}, {
+                "max_pending_msgs": over_int_max,
+            });
+        });
+        assertThrows("CONNECTION-OPTION-ERROR", sub () {
+            new NatsTlsConnectionProvider("natss-overflow", "test", "natss://127.0.0.1:4222", {}, {
+                "max_pending_msgs": over_int_max,
+            });
+        });
+        assertThrows("NATS-OPTION-ERROR", sub () {
+            NatsHelper::getConnectionOptions("nats://127.0.0.1:4222", {
+                "max_pending_msgs": over_int_max,
+            });
+        });
+        assertThrows("NATS-CONNECTION-ERROR", sub () {
+            new NatsConnection(<NatsConnectionOptions>{
+                "url": "nats://127.0.0.1:4222",
+                "max_pending_msgs": over_int_max,
+            });
+        });
+
         # Helper forwards non-zero options and omits 0 (no limit / default)
         hash<NatsConnectionOptions> forwarded = NatsHelper::getConnectionOptions("nats://127.0.0.1:4222", {
             "max_message_size": 1024,
@@ -322,6 +368,10 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
         conn.flush(5s);
         assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
             nsub.nextMsg(5s);
+        });
+        # M2: lastMsg must be cleared on NATS-MESSAGE-TOO-LARGE so ack() cannot target the previous message
+        assertThrows("NATS-JETSTREAM-ERROR", "no message to acknowledge", sub () {
+            nsub.ack();
         });
 
         # Post-refusal state: connection and subscription remain open and usable
@@ -400,5 +450,382 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
         *hash<NatsMsgInfo> msg = nsub.nextMsg(5s);
         assertTrue(exists msg, "message received with max_message_size=0");
         assertEq(big, msg.data, "large payload intact with max_message_size=0");
+    }
+
+    channelAndProviderSurviveTest() {
+        MockNatsServer server();
+        on_exit server.stop();
+
+        # 1. NatsChannelSubscription + NatsSubscribeEventDataProvider survive NATS-MESSAGE-TOO-LARGE
+        {
+            NatsDataProvider dp({
+                "url": server.getUrl(),
+                "max_message_size": Limit,
+            });
+            NatsSubscribeEventDataProvider sub_dp = cast<NatsSubscribeEventDataProvider>(
+                dp.getChildProviderEx("subscribe"));
+            Queue received();
+            sub_dp.registerObserver(new NatsTestQueueObserver(received, EVENT_NATS_MESSAGE));
+            sub_dp.setObserverRequest({"subject": "chan.oversize"});
+            sub_dp.observersReady();
+            on_exit sub_dp.stopEvents();
+
+            NatsConnection pub(<NatsConnectionOptions>{"url": server.getUrl()});
+            on_exit pub.close();
+
+            pub.publish("chan.oversize", binary("first"));
+            pub.publish("chan.oversize", binary(strmul("X", Limit + 64)));
+            pub.publish("chan.oversize", binary("second"));
+            pub.flush(5s);
+
+            assertEq(binary("first"), received.get(5s), "provider delivers message before oversized one");
+            assertEq(binary("second"), received.get(5s), "provider keeps running and delivers message after oversized one");
+        }
+
+        # 2. NatsChannelSubscription survives NATS_SLOW_CONSUMER drops (max_pending_msgs)
+        {
+            NatsConnection conn(<NatsConnectionOptions>{
+                "url": server.getUrl(),
+                "max_pending_msgs": 2,
+            });
+            on_exit conn.close();
+            NatsSubscription raw_sub = conn.subscribe("chan.slow");
+            conn.flush(5s);
+
+            NatsConnection pub(<NatsConnectionOptions>{"url": server.getUrl()});
+            on_exit pub.close();
+            # Fill subscription pending buffer beyond max_pending_msgs=2 before channel loop starts reading
+            for (int i = 0; i < 20; ++i) {
+                pub.publish("chan.slow", binary(sprintf("burst-%d", i)));
+            }
+            pub.flush(5s);
+            usleep(100ms);
+
+            NatsChannelSubscription csub(raw_sub, 100);
+            on_exit csub.close();
+
+            # Drain whatever survived the burst
+            while (*hash<NatsMsgInfo> m = csub.recv(200ms)) {
+            }
+
+            # Publish a fresh message after slow consumer occurred; channel must still be open and deliver it
+            pub.publish("chan.slow", binary("after-slow"));
+            pub.flush(5s);
+            *hash<NatsMsgInfo> after = csub.recv(5s);
+            assertTrue(exists after, "channel subscription stayed alive after slow-consumer drop");
+            assertEq(binary("after-slow"), after.data, "message after slow-consumer drop delivered");
+        }
+    }
+
+    liveBrokerJetStreamAndKvTest() {
+        *string url = ENV.NATS_TEST_URL ?? ENV.NATS_URL;
+        if (!url.val()) {
+            testSkip("NATS_TEST_URL/NATS_URL not set; skipping live broker JetStream/KV/reconnect tests");
+        }
+
+        string suffix = sprintf("%d_%d", getpid(), rand() % 100000);
+        string stream_name = "MSZ_STR_" + suffix;
+        string subj_prefix = "msz." + suffix;
+        string kv_bucket = "MSZ_KV_" + suffix;
+
+        NatsConnection admin_conn(<NatsConnectionOptions>{"url": url});
+        on_exit admin_conn.close();
+        JetStreamContext admin_js = admin_conn.jetStream();
+        admin_js.addStream(<NatsStreamConfig>{
+            "name": stream_name,
+            "subjects": (subj_prefix + ".>",),
+            "storage": NATS_STORAGE_MEMORY,
+        });
+        on_exit {
+            try { admin_js.deleteStream(stream_name); } catch () {}
+        }
+
+        # 1. JetStream pull consumer: batch fetch with oversized message in middle
+        #    [good1, good2, BIG, good3, good4]:
+        #    - returns [good1, good2, good3, good4] (no good messages lost!)
+        #    - settles BIG with natsMsg_Term() (never redelivered after ack_wait!)
+        #    - next fetch() raises NATS-MESSAGE-TOO-LARGE and clears lastMsg
+        {
+            string subj = subj_prefix + ".batch";
+            string durable = "dur_batch_" + suffix;
+            admin_js.addConsumer(stream_name, <NatsConsumerConfig>{
+                "durable_name": durable,
+                "filter_subject": subj,
+                "ack_policy": NATS_ACK_EXPLICIT,
+                "ack_wait": 500,
+                "max_deliver": 5,
+            });
+
+            NatsConnection lim_conn(<NatsConnectionOptions>{
+                "url": url,
+                "max_message_size": Limit,
+            });
+            on_exit lim_conn.close();
+            JetStreamContext lim_js = lim_conn.jetStream();
+
+            admin_js.publish(subj, binary("good1"));
+            admin_js.publish(subj, binary("good2"));
+            admin_js.publish(subj, binary(strmul("Z", Limit + 50)));
+            admin_js.publish(subj, binary("good3"));
+            admin_js.publish(subj, binary("good4"));
+
+            NatsSubscription pull_sub = lim_js.pullSubscribe(subj, durable);
+            list<hash<NatsMsgInfo>> batch = pull_sub.fetch(5, 5s);
+            assertEq(4, batch.size(), "batch fetch returns all 4 good messages around oversized one");
+            assertEq((binary("good1"), binary("good2"), binary("good3"), binary("good4")),
+                (map $1.data, batch), "good messages preserved in order");
+            # Ack all 4 good messages explicitly via their reply subjects
+            foreach hash<NatsMsgInfo> gm in (batch) {
+                lim_conn.publish(gm.reply, binary("+ACK"));
+            }
+            lim_conn.flush(5s);
+
+            # Next fetch() raises deferred NATS-MESSAGE-TOO-LARGE and clears lastMsg
+            assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
+                pull_sub.fetch(5, 5s);
+            });
+            assertThrows("NATS-JETSTREAM-ERROR", "no message to acknowledge", sub () {
+                pull_sub.ack();
+            });
+
+            # Wait past ack_wait_ms (500ms) and verify BIG is NOT redelivered because it was terminated
+            usleep(700ms);
+            list<hash<NatsMsgInfo>> redeliv = pull_sub.fetch(5, 500ms);
+            assertEq(0, redeliv.size(), "terminated oversized JetStream message is NOT redelivered");
+
+            # Publish a follow-up good message and confirm consumer keeps delivering
+            admin_js.publish(subj, binary("good5"));
+            list<hash<NatsMsgInfo>> after = pull_sub.fetch(5, 5s);
+            assertEq(1, after.size(), "next good message arrives after terminated oversized message");
+            assertEq(binary("good5"), after[0].data);
+            pull_sub.ack();
+        }
+
+        # 2. JetStream push & pull data providers survive oversized messages
+        {
+            string subj_push = subj_prefix + ".pushdp";
+            string subj_pull = subj_prefix + ".pulldp";
+            string durable_pull = "dur_pulldp_" + suffix;
+
+            NatsJetStreamDataProvider jsdp({
+                "url": url,
+                "max_message_size": Limit,
+            });
+
+            # Push provider
+            {
+                NatsJSSubscribeEventDataProvider ev = cast<NatsJSSubscribeEventDataProvider>(
+                    jsdp.getChildProviderEx("subscribe"));
+                Queue q();
+                ev.registerObserver(new NatsTestQueueObserver(q, EVENT_JS_MESSAGE));
+                ev.setObserverRequest({"subject": subj_push});
+                ev.observersReady();
+                on_exit ev.stopEvents();
+
+                admin_js.publish(subj_push, binary("push-1"));
+                admin_js.publish(subj_push, binary(strmul("P", Limit + 40)));
+                admin_js.publish(subj_push, binary("push-2"));
+
+                assertEq(binary("push-1"), q.get(5s), "JS push provider delivers before oversized");
+                assertEq(binary("push-2"), q.get(5s), "JS push provider continues after oversized");
+            }
+
+            # Pull provider
+            {
+                admin_js.addConsumer(stream_name, <NatsConsumerConfig>{
+                    "durable_name": durable_pull,
+                    "filter_subject": subj_pull,
+                    "ack_policy": NATS_ACK_EXPLICIT,
+                    "ack_wait": 500,
+                });
+                NatsJSPullSubscribeEventDataProvider ev = cast<NatsJSPullSubscribeEventDataProvider>(
+                    jsdp.getChildProviderEx("pull-subscribe"));
+                Queue q();
+                ev.registerObserver(new NatsTestQueueObserver(q, EVENT_JS_MESSAGE));
+                ev.setObserverRequest({"subject": subj_pull, "durable": durable_pull});
+                ev.observersReady();
+                on_exit ev.stopEvents();
+
+                admin_js.publish(subj_pull, binary("pull-1"));
+                admin_js.publish(subj_pull, binary(strmul("L", Limit + 40)));
+                admin_js.publish(subj_pull, binary("pull-2"));
+
+                assertEq(binary("pull-1"), q.get(5s), "JS pull provider delivers before oversized");
+                assertEq(binary("pull-2"), q.get(5s), "JS pull provider continues after oversized");
+            }
+        }
+
+        # 3. S1: Key-Value store (get, history, watch, NatsChannelKVWatch) enforces max_message_size
+        {
+            NatsKeyValueStore admin_kv = admin_js.createKeyValue(<NatsKVConfig>{
+                "bucket": kv_bucket,
+                "history": 5,
+                "storage": NATS_STORAGE_MEMORY,
+            });
+            on_exit {
+                try { admin_js.deleteKeyValue(kv_bucket); } catch () {}
+            }
+
+            admin_kv.put("small", binary(strmul("s", Limit)));
+            admin_kv.put("big", binary(strmul("B", Limit + 1)));
+
+            NatsConnection lim_conn(<NatsConnectionOptions>{
+                "url": url,
+                "max_message_size": Limit,
+            });
+            on_exit lim_conn.close();
+            NatsKeyValueStore lim_kv = lim_conn.jetStream().keyValue(kv_bucket);
+
+            *hash<NatsKVEntry> ok_entry = lim_kv.get("small");
+            assertTrue(exists ok_entry, "KV get at exact limit succeeds");
+            assertEq(Limit, ok_entry.value.size());
+
+            assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
+                lim_kv.get("big");
+            });
+            assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
+                lim_kv.history("big");
+            });
+
+            # KV watcher next() rejects oversized entry and keeps delivering subsequent small entries
+            NatsKeyValueWatcher w = lim_kv.watch("w.>", <NatsKVWatchOptions>{"updates_only": True});
+            on_exit w.stop();
+            admin_kv.put("w.k1", binary(strmul("W", Limit + 10)));
+            admin_kv.put("w.k2", binary("tiny"));
+            assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
+                w.next(5s);
+            });
+            *hash<NatsKVEntry> we = w.next(5s);
+            assertTrue(exists we, "KV watcher continues after oversized entry");
+            assertEq(binary("tiny"), we.value);
+
+            # NatsChannelKVWatch survives oversized entry and delivers subsequent small entry
+            NatsChannelKVWatch cw(lim_kv.watch("cw.>", <NatsKVWatchOptions>{"updates_only": True}), 16);
+            on_exit cw.close();
+            admin_kv.put("cw.k1", binary(strmul("C", Limit + 10)));
+            admin_kv.put("cw.k2", binary("cw-ok"));
+            *hash<NatsKVEntry> cwe = cw.recv(5s);
+            assertTrue(exists cwe, "NatsChannelKVWatch survives oversized entry");
+            assertEq(binary("cw-ok"), cwe.value);
+        }
+
+        # 4. Reconnect against live broker via loopback TCP proxy keeps max_message_size active
+        {
+            hash<UrlInfo> uinfo = parse_url(url);
+            string target_host = uinfo.host ?? "127.0.0.1";
+            int target_port = uinfo.port ?? 4222;
+
+            Socket proxy_srv();
+            proxy_srv.bindINET("127.0.0.1", 0, True, AF_INET);
+            proxy_srv.listen(8);
+            int pport = proxy_srv.getSocketInfo().port;
+
+            Mutex pm();
+            bool pstop = False;
+            list<Socket> active_sockets = ();
+            Counter pdone(1);
+            background sub () {
+                on_exit pdone.dec();
+                while (True) {
+                    {
+                        AutoLock al(pm);
+                        if (pstop) {
+                            return;
+                        }
+                    }
+                    *Socket client_s;
+                    try { client_s = proxy_srv.accept(50ms); } catch () { return; }
+                    if (!client_s) {
+                        continue;
+                    }
+                    Socket backend_s();
+                    try {
+                        backend_s.connect(sprintf("%s:%d", target_host, target_port), 5s);
+                    } catch () {
+                        try { client_s.close(); } catch () {}
+                        continue;
+                    }
+                    {
+                        AutoLock al(pm);
+                        active_sockets += (client_s, backend_s);
+                    }
+                    code pipe = sub (Socket src, Socket dst) {
+                        on_exit {
+                            try { src.close(); } catch () {}
+                            try { dst.close(); } catch () {}
+                        }
+                        while (True) {
+                            try {
+                                *binary b = src.recvBinary(0, 200ms);
+                                if (!b || !b.size()) {
+                                    return;
+                                }
+                                dst.send(b, 5s);
+                            } catch (hash<ExceptionInfo> ex) {
+                                if (ex.err == "SOCKET-TIMEOUT") {
+                                    AutoLock al(pm);
+                                    if (pstop) { return; }
+                                    continue;
+                                }
+                                return;
+                            }
+                        }
+                    };
+                    background pipe(client_s, backend_s);
+                    background pipe(backend_s, client_s);
+                }
+            }();
+            on_exit {
+                {
+                    AutoLock al(pm);
+                    pstop = True;
+                    foreach Socket s in (active_sockets) {
+                        try { s.close(); } catch () {}
+                    }
+                }
+                try { proxy_srv.close(); } catch () {}
+                pdone.waitForZero(10s);
+            }
+
+            NatsConnection rconn(<NatsConnectionOptions>{
+                "url": sprintf("nats://127.0.0.1:%d", pport),
+                "allow_reconnect": True,
+                "max_reconnect": 10,
+                "reconnect_wait_ms": 100,
+                "max_message_size": Limit,
+            });
+            on_exit rconn.close();
+            string rsubj = subj_prefix + ".reconn";
+            NatsSubscription rsub = rconn.subscribe(rsubj);
+            rconn.flush(5s);
+
+            # Force TCP disconnect through proxy
+            {
+                AutoLock al(pm);
+                foreach Socket s in (active_sockets) {
+                    try { s.close(); } catch () {}
+                }
+                active_sockets = ();
+            }
+
+            # Wait for nats.c to reconnect
+            date deadline = now_us() + 10s;
+            while (now_us() < deadline && rconn.getStats().reconnects < 1) {
+                usleep(50ms);
+            }
+            assertGe(1, rconn.getStats().reconnects, "client reconnected to live broker");
+            rconn.flush(5s);
+
+            # Limit must still enforce after reconnect
+            admin_conn.publish(rsubj, binary(strmul("R", Limit + 20)));
+            admin_conn.publish(rsubj, binary("post-reconnect-ok"));
+            admin_conn.flush(5s);
+            assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
+                rsub.nextMsg(5s);
+            });
+            *hash<NatsMsgInfo> rmsg = rsub.nextMsg(5s);
+            assertTrue(exists rmsg, "normal message delivered after reconnect and oversized refusal");
+            assertEq(binary("post-reconnect-ok"), rmsg.data);
+        }
     }
 }

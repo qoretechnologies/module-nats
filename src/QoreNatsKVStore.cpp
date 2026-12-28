@@ -30,7 +30,8 @@
 #include <string>
 #include <vector>
 
-QoreNatsKVStore::QoreNatsKVStore(kvStore* kv) : kv(kv) {
+QoreNatsKVStore::QoreNatsKVStore(kvStore* kv, int64 max_message_size)
+        : kv(kv), max_message_size(max_message_size) {
 }
 
 QoreNatsKVStore::~QoreNatsKVStore() {
@@ -45,6 +46,15 @@ QoreNatsKVStore::~QoreNatsKVStore() {
 }
 
 QoreHashNode* QoreNatsKVStore::entryToHash(kvEntry* entry, ExceptionSink* xsink) {
+    if (max_message_size > 0 && entry) {
+        int val_len = kvEntry_ValueLen(entry);
+        if (val_len > max_message_size) {
+            xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                "received NATS KV entry value of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                val_len, max_message_size);
+            return nullptr;
+        }
+    }
     return nats_kv_entry_to_hash(entry, xsink);
 }
 
@@ -354,7 +364,7 @@ QoreNatsKVWatcher* QoreNatsKVStore::watch(const char* key, const QoreHashNode* o
         nats_error(xsink, "NATS-KV-ERROR", s, "failed to watch key '%s'", key);
         return nullptr;
     }
-    return new QoreNatsKVWatcher(w);
+    return new QoreNatsKVWatcher(w, max_message_size);
 }
 
 QoreNatsKVWatcher* QoreNatsKVStore::watchMulti(const QoreListNode* keys,
@@ -398,7 +408,7 @@ QoreNatsKVWatcher* QoreNatsKVStore::watchMulti(const QoreListNode* keys,
         nats_error(xsink, "NATS-KV-ERROR", s, "failed to watch multiple keys");
         return nullptr;
     }
-    return new QoreNatsKVWatcher(w);
+    return new QoreNatsKVWatcher(w, max_message_size);
 }
 
 QoreNatsKVWatcher* QoreNatsKVStore::watchAll(const QoreHashNode* opts,
@@ -420,5 +430,5 @@ QoreNatsKVWatcher* QoreNatsKVStore::watchAll(const QoreHashNode* opts,
         nats_error(xsink, "NATS-KV-ERROR", s, "failed to watch all keys");
         return nullptr;
     }
-    return new QoreNatsKVWatcher(w);
+    return new QoreNatsKVWatcher(w, max_message_size);
 }

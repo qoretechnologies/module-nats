@@ -90,10 +90,12 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                 "display_name": "Maximum message size",
                 "short_desc": "Maximum size in bytes of a single received message payload",
                 "type": AbstractDataProviderTypeMap."int",
-                "desc": "Maximum size in bytes of a single received message payload; `0` (default) means no "
-                    "limit.\n\n"
+                "desc": "Maximum size in bytes of a single received message payload or Key-Value entry value; `0` "
+                    "(default) means no limit.\n\n"
                     "**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before "
-                    "buffering it in the C client; this limit is enforced when messages are delivered from `nats.c`.",
+                    "buffering it in the C client; this limit is enforced when messages or KV entries are delivered "
+                    "from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE`). Oversized JetStream messages received on a "
+                    "subscription are settled with `natsMsg_Term()` so the server does not redeliver them.",
                 "default_value": 0,
             },
             "max_pending_msgs": <DataProviderOptionInfo>{

@@ -30,6 +30,8 @@
 #include "nats-module.h"
 #include "NatsHelper.h"
 
+#include <deque>
+
 //! C++ wrapper for natsSubscription
 class QoreNatsSubscription : public AbstractPrivateData {
 public:
@@ -117,6 +119,8 @@ private:
     natsMsg* lastMsg = nullptr;
     //! Maximum payload size in bytes for a single received message (0 = no limit)
     int64 max_message_size = 0;
+    //! Deferred oversized payload sizes from a fetch() batch that also returned valid messages
+    std::deque<int> deferred_oversize_lens;
 
     // non-copyable
     QoreNatsSubscription(const QoreNatsSubscription&) = delete;

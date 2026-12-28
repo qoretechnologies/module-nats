@@ -30,6 +30,7 @@
 #include "QoreNatsMicroService.h"
 
 #include <chrono>
+#include <climits>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -511,6 +512,11 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, QoreProgra
     v = options->getKeyValue("max_pending_msgs");
     if (v.getType() == NT_INT) {
         int64 val = v.getAsBigInt();
+        if (val < 0 || val > INT_MAX) {
+            xsink->raiseException("NATS-CONNECTION-ERROR",
+                "max_pending_msgs must be between 0 and %d; got " QLLD, INT_MAX, val);
+            return -1;
+        }
         if (val != 0) {
             s = natsOptions_SetMaxPendingMsgs(opts, (int)val);
             if (s != NATS_OK) {
@@ -525,6 +531,11 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, QoreProgra
     v = options->getKeyValue("max_pending_bytes");
     if (v.getType() == NT_INT) {
         int64 val = v.getAsBigInt();
+        if (val < 0) {
+            xsink->raiseException("NATS-CONNECTION-ERROR",
+                "max_pending_bytes must not be negative; got " QLLD, val);
+            return -1;
+        }
         if (val != 0) {
             s = natsOptions_SetMaxPendingBytes(opts, val);
             if (s != NATS_OK) {

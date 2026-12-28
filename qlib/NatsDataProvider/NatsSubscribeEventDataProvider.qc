@@ -113,6 +113,9 @@ public class NatsSubscribeEventDataProvider inherits AbstractDataProvider, Delay
         # Create subscription synchronously so it's active before this method returns
         string subject = observer_request.subject ?? ">";
         csub = client.channelSubscribe(subject);
+        if (logger) {
+            csub.setLogger(logger);
+        }
         # Flush to ensure SUBSCRIBE reaches the server before this method returns
         client.flush();
         background subscribeLoop();

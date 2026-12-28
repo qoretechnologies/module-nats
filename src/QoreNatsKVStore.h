@@ -34,7 +34,7 @@
 class QoreNatsKVStore : public AbstractPrivateData {
 public:
     //! Constructor - takes ownership of the kvStore
-    DLLLOCAL QoreNatsKVStore(kvStore* kv);
+    DLLLOCAL QoreNatsKVStore(kvStore* kv, int64 max_message_size = 0);
 
     //! Destructor
     DLLLOCAL virtual ~QoreNatsKVStore();
@@ -91,6 +91,8 @@ private:
     //! the process that created the object; see NatsCreatorProcess
     NatsCreatorProcess creator;
     kvStore* kv = nullptr;
+    //! Maximum value size in bytes for a single received KV entry (0 = no limit)
+    int64 max_message_size = 0;
 
     //! Convert a kvEntry to a hash
     DLLLOCAL QoreHashNode* entryToHash(kvEntry* entry, ExceptionSink* xsink);

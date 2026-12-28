@@ -303,6 +303,16 @@ public class NatsJSPullSubscribeEventDataProvider inherits AbstractDataProvider,
                             break;
                         }
                     }
+                    if (ex.err == "NATS-MESSAGE-TOO-LARGE") {
+                        Logger::LoggerWrapper::error("NatsJSPullSubscribeEventDataProvider: oversized message "
+                            "terminated: %s: %s", ex.err, ex.desc);
+                        continue;
+                    }
+                    if (ex.err == "NATS-SUBSCRIBE-ERROR" && ex.desc =~ /Slow Consumer/) {
+                        Logger::LoggerWrapper::warn("NatsJSPullSubscribeEventDataProvider: slow consumer dropped "
+                            "messages: %s: %s", ex.err, ex.desc);
+                        continue;
+                    }
                     # a subscription that is no longer valid, or whose connection is closed, cannot fetch again
                     if (ex.err == "NATS-SUBSCRIBE-ERROR"
                         && ex.desc =~ /not valid|Invalid Subscription|Connection Closed/) {

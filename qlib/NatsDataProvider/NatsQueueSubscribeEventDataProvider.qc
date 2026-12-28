@@ -112,6 +112,9 @@ public class NatsQueueSubscribeEventDataProvider inherits AbstractDataProvider, 
         string subject = observer_request.subject ?? ">";
         string queue = observer_request.queue ?? "default";
         csub = client.channelQueueSubscribe(subject, queue);
+        if (logger) {
+            csub.setLogger(logger);
+        }
         # Flush to ensure SUBSCRIBE reaches the server before this method returns
         client.flush();
         background queueSubscribeLoop();

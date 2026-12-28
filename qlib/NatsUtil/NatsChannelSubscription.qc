@@ -57,7 +57,7 @@ auto result = channel_select(
 
     @since NatsUtil 1.0
 */
-public class NatsChannelSubscription {
+public class NatsChannelSubscription inherits Logger::LoggerWrapper {
     private {
         #! The underlying NATS subscription
         NatsSubscription nsub;
@@ -78,8 +78,10 @@ public class NatsChannelSubscription {
     #! Creates a channel subscription
     /** @param nsub the underlying NatsSubscription
         @param buffer_size the channel buffer size (default: 100)
+        @param logger optional logger for background loop errors and warnings
     */
-    constructor(NatsSubscription nsub, int buffer_size = 100) {
+    constructor(NatsSubscription nsub, int buffer_size = 100, *Logger::LoggerInterface logger)
+            : LoggerWrapper(logger) {
         self.nsub = nsub;
         self.chan = new Channel(buffer_size);
         self.started = True;
@@ -193,7 +195,21 @@ public class NatsChannelSubscription {
                     }
                 }
             } catch (hash<ExceptionInfo> ex) {
+                if (ex.err == "NATS-MESSAGE-TOO-LARGE") {
+                    @debug("NatsChannelSubscription::bgLoop(): dropping oversized message: %s: %s",
+                        ex.err, ex.desc);
+                    error("NatsChannelSubscription::bgLoop(): dropping oversized message: %s: %s",
+                        ex.err, ex.desc);
+                    continue;
+                }
                 if (ex.err == "NATS-SUBSCRIBE-ERROR") {
+                    if (ex.desc =~ /Slow Consumer/) {
+                        @debug("NatsChannelSubscription::bgLoop(): slow consumer dropped messages: %s: %s",
+                            ex.err, ex.desc);
+                        warn("NatsChannelSubscription::bgLoop(): slow consumer dropped messages: %s: %s",
+                            ex.err, ex.desc);
+                        continue;
+                    }
                     # Subscription has been unsubscribed or is invalid
                     break;
                 }

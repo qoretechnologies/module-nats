@@ -34,7 +34,7 @@
 class QoreNatsKVWatcher : public AbstractPrivateData {
 public:
     //! Constructor
-    DLLLOCAL QoreNatsKVWatcher(kvWatcher* w);
+    DLLLOCAL QoreNatsKVWatcher(kvWatcher* w, int64 max_message_size = 0);
 
     //! Destructor
     DLLLOCAL virtual ~QoreNatsKVWatcher();
@@ -53,6 +53,8 @@ private:
     //! the process that created the object; see NatsCreatorProcess
     NatsCreatorProcess creator;
     kvWatcher* watcher = nullptr;
+    //! Maximum value size in bytes for a single received KV entry (0 = no limit)
+    int64 max_message_size = 0;
 
     QoreNatsKVWatcher(const QoreNatsKVWatcher&) = delete;
     QoreNatsKVWatcher& operator=(const QoreNatsKVWatcher&) = delete;

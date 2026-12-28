@@ -223,6 +223,10 @@ public class NatsHelper {
                     throw "NATS-OPTION-ERROR", sprintf("the %y option must not be negative; got %d",
                         limit_opt, val);
                 }
+                if (limit_opt == "max_pending_msgs" && val > 0x7fffffff) {
+                    throw "NATS-OPTION-ERROR", sprintf("the %y option must not exceed 2147483647; got %d",
+                        limit_opt, val);
+                }
                 if (val > 0) {
                     rv{limit_opt} = val;
                 }

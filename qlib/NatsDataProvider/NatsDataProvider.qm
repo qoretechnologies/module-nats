@@ -28,12 +28,12 @@
 
 %requires(reexport) DataProvider
 %requires(reexport) ConnectionProvider >= 3.1
-# the TLS and credential handling of version 1.1 (qoretechnologies/qore#9169)
-%requires nats >= 1.1
-%requires NatsUtil >= 1.1
+# the message size and pending limit handling of version 1.2 (qoretechnologies/qore#10301)
+%requires nats >= 1.2
+%requires NatsUtil >= 1.2
 
 module NatsDataProvider {
-    version = "1.1";
+    version = "1.2";
     desc = "User module providing a data provider API for NATS messaging";
     author = "Qore Technologies, s.r.o.";
     url = "https://github.com/qoretechnologies/module-nats";
@@ -228,6 +228,13 @@ module NatsDataProvider {
 */
 
 /** @page natsdataproviderreleasenotes NatsDataProvider Release Notes
+
+    @section natsdataprovider_v1_2 NatsDataProvider Module Version 1.2
+    - exposed \c max_message_size, \c max_pending_msgs (up to \c 2147483647), and \c max_pending_bytes on
+      @ref NatsDataProvider::NatsConnectionProvider "NatsConnectionProvider",
+      @ref NatsDataProvider::NatsTlsConnectionProvider "NatsTlsConnectionProvider", and
+      @ref NatsDataProvider::NatsDataProvider "NatsDataProvider"
+      (<a href="https://github.com/qoretechnologies/qore/issues/10301">qore#10301</a>)
 
     @section natsdataprovider_v1_1 NatsDataProvider Module Version 1.1
     - \c natss connections and data providers with a \c natss:// or \c tls:// URL require TLS and verify the

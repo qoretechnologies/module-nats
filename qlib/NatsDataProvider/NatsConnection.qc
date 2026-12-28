@@ -83,13 +83,14 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
                     "display_name": "Maximum message size",
                     "short_desc": "Maximum size in bytes of a single received message payload",
                     "type": "int",
-                    "desc": "Maximum size in bytes of a single received message payload; `0` (default) means no "
-                        "limit.\n\n"
+                    "desc": "Maximum size in bytes of a single received message payload or Key-Value entry value; "
+                        "`0` (default) means no limit.\n\n"
                         "**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before "
-                        "buffering it in the C client; this limit is enforced when messages are delivered from "
-                        "`nats.c` (raising `NATS-MESSAGE-TOO-LARGE` without copying the payload into Qore). Use "
-                        "`max_pending_bytes` and `max_pending_msgs` to bound `nats.c`'s per-subscription receive "
-                        "buffer.",
+                        "buffering it in the C client; this limit is enforced when messages or KV entries are "
+                        "delivered from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE` without copying the payload "
+                        "into Qore). Oversized JetStream messages received on a subscription are settled with "
+                        "`natsMsg_Term()` so the server does not redeliver them. Use `max_pending_bytes` and "
+                        "`max_pending_msgs` to bound `nats.c`'s per-subscription receive buffer.",
                     "default_value": 0,
                 },
                 "max_pending_msgs": <ConnectionOptionInfo>{
@@ -148,6 +149,10 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
                 throw "CONNECTION-OPTION-ERROR", sprintf("connection %y: %s option must not be negative; got %d",
                     name, opt, opts{opt});
             }
+        }
+        if (exists opts.max_pending_msgs && opts.max_pending_msgs > 0x7fffffff) {
+            throw "CONNECTION-OPTION-ERROR", sprintf("connection %y: max_pending_msgs option must not exceed "
+                "2147483647; got %d", name, opts.max_pending_msgs);
         }
     }
 
