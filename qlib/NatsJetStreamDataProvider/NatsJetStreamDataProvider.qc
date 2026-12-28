@@ -94,8 +94,10 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                     "(default) means no limit.\n\n"
                     "**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before "
                     "buffering it in the C client; this limit is enforced when messages or KV entries are delivered "
-                    "from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE`). Oversized JetStream messages received on a "
-                    "subscription are settled with `natsMsg_Term()` so the server does not redeliver them.",
+                    "from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE`). Messages are settled only for JetStream "
+                    "subscriptions with explicit acknowledgement (on work-queue or interest-retention streams, "
+                    "terminating a message can remove it from the stream permanently); on `NATS_ACK_ALL` consumers, "
+                    "oversized messages are not terminated.",
                 "default_value": 0,
             },
             "max_pending_msgs": <DataProviderOptionInfo>{

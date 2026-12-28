@@ -31,12 +31,14 @@
 #include "NatsHelper.h"
 
 #include <deque>
+#include <memory>
 
 //! C++ wrapper for natsSubscription
 class QoreNatsSubscription : public AbstractPrivateData {
 public:
     //! Constructor - takes ownership of the subscription
-    DLLLOCAL QoreNatsSubscription(natsSubscription* sub, int64 max_message_size = 0);
+    DLLLOCAL QoreNatsSubscription(natsSubscription* sub, int64 max_message_size = 0,
+        bool is_jetstream = false, bool settle_oversize = false);
 
     //! Destructor
     DLLLOCAL virtual ~QoreNatsSubscription();
@@ -113,14 +115,46 @@ public:
     DLLLOCAL int setPendingLimits(int msg_limit, int bytes_limit, ExceptionSink* xsink);
 
 private:
+    //! Process-aware deleter so forked children never destroy the parent's natsMsg
+    struct NatsMsgDeleter {
+        NatsCreatorProcess creator;
+
+        DLLLOCAL void operator()(natsMsg* msg) const {
+            if (msg && !creator.isForkedChild()) {
+                natsMsg_Destroy(msg);
+            }
+        }
+    };
+
+    using NatsMsgPtr = std::shared_ptr<natsMsg>;
+
+    //! Metadata recorded when an oversized message is encountered
+    struct OversizedMsgInfo {
+        int data_len = 0;
+        bool settle_attempted = false;
+        natsStatus settle_status = NATS_OK;
+    };
+
+    //! Settle an oversized message when applicable (must be called without state_lock held)
+    DLLLOCAL OversizedMsgInfo handleOversizedMsg(natsMsg* msg, int data_len) const;
+
+    //! Raise NATS-MESSAGE-TOO-LARGE from an OversizedMsgInfo record
+    DLLLOCAL void raiseOversizeError(const OversizedMsgInfo& info, ExceptionSink* xsink) const;
+
     //! the process that created the object; see NatsCreatorProcess
     NatsCreatorProcess creator;
     natsSubscription* sub = nullptr;
-    natsMsg* lastMsg = nullptr;
+    //! Guards lastMsg and deferred_oversize; never held across any nats.c call
+    mutable QoreThreadLock state_lock;
+    NatsMsgPtr lastMsg;
     //! Maximum payload size in bytes for a single received message (0 = no limit)
     int64 max_message_size = 0;
-    //! Deferred oversized payload sizes from a fetch() batch that also returned valid messages
-    std::deque<int> deferred_oversize_lens;
+    //! True only for subscriptions created via QoreNatsJetStream
+    bool is_jetstream = false;
+    //! True when oversized JetStream messages should be settled with natsMsg_Term()
+    bool settle_oversize = false;
+    //! Deferred oversized message records from a fetch() batch that also returned valid messages
+    std::deque<OversizedMsgInfo> deferred_oversize;
 
     // non-copyable
     QoreNatsSubscription(const QoreNatsSubscription&) = delete;

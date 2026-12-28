@@ -304,8 +304,8 @@ public class NatsJSPullSubscribeEventDataProvider inherits AbstractDataProvider,
                         }
                     }
                     if (ex.err == "NATS-MESSAGE-TOO-LARGE") {
-                        Logger::LoggerWrapper::error("NatsJSPullSubscribeEventDataProvider: oversized message "
-                            "terminated: %s: %s", ex.err, ex.desc);
+                        Logger::LoggerWrapper::error("NatsJSPullSubscribeEventDataProvider: skipping oversized "
+                            "message: %s: %s", ex.err, ex.desc);
                         continue;
                     }
                     if (ex.err == "NATS-SUBSCRIBE-ERROR" && ex.desc =~ /Slow Consumer/) {

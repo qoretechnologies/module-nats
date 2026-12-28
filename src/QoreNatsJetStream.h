@@ -120,6 +120,11 @@ private:
     natsConnection* conn = nullptr;  // borrowed reference
     int64 max_message_size = 0;
 
+    //! Helper: wrap a JetStream subscription with its consumer ack-policy settlement mode
+    DLLLOCAL QoreNatsSubscription* makeSubscription(natsSubscription* sub,
+        const char* subject = nullptr, const char* stream_hint = nullptr,
+        const char* consumer_hint = nullptr);
+
     //! Helper: configure jsStreamConfig from hash
     DLLLOCAL int configureStreamConfig(jsStreamConfig* cfg, const QoreHashNode* config,
         NatsStringStorage& strings, ExceptionSink* xsink);

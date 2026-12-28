@@ -25,6 +25,8 @@ class MockNatsServer {
         bool stopped = False;
         # active subscriptions across connected clients: list of {sock, sid, subject}
         list<hash<auto>> subs = ();
+        # published subjects observed by the server (for settlement verification)
+        list<string> published_subjects = ();
     }
 
     constructor() {
@@ -40,6 +42,15 @@ class MockNatsServer {
 
     string getUrl() {
         return sprintf("nats://127.0.0.1:%d", port);
+    }
+
+    injectMessage(string subject, *string reply_to, binary payload) {
+        deliver(subject, reply_to, payload);
+    }
+
+    list<string> getPublishedSubjects() {
+        AutoLock al(m);
+        return published_subjects;
     }
 
     stop() {
@@ -191,6 +202,10 @@ class MockNatsServer {
                     binary payload = nbytes > 0 ? readExact(s, nbytes) : binary();
                     # consume trailing \r\n
                     readExact(s, 2);
+                    {
+                        AutoLock al(m);
+                        published_subjects += subject;
+                    }
                     deliver(subject, reply_to, payload);
                 }
             }
@@ -228,6 +243,8 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
         addTestCase("subscription max_message_size boundary and post-refusal state", \subscriptionBoundaryTest());
         addTestCase("request/reply max_message_size boundary and post-refusal state", \requestReplyBoundaryTest());
         addTestCase("zero limit allows arbitrary payload size", \unlimitedZeroTest());
+        addTestCase("concurrent readers on one subscription with oversized messages",
+            \concurrentSubscriptionTest());
         addTestCase("channel subscription and provider survive oversize and slow consumer",
             \channelAndProviderSurviveTest());
         addTestCase("live broker JetStream push/pull, batch fetch, KV, and reconnect",
@@ -369,10 +386,46 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
         assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
             nsub.nextMsg(5s);
         });
-        # M2: lastMsg must be cleared on NATS-MESSAGE-TOO-LARGE so ack() cannot target the previous message
-        assertThrows("NATS-JETSTREAM-ERROR", "no message to acknowledge", sub () {
+        # Messages are settled only for JetStream subscriptions
+        assertThrows("NATS-JETSTREAM-ERROR", "not a JetStream subscription", sub () {
             nsub.ack();
         });
+        assertThrows("NATS-JETSTREAM-ERROR", "not a JetStream subscription", sub () {
+            nsub.nak();
+        });
+        assertThrows("NATS-JETSTREAM-ERROR", "not a JetStream subscription", sub () {
+            nsub.inProgress();
+        });
+        assertThrows("NATS-JETSTREAM-ERROR", "not a JetStream subscription", sub () {
+            nsub.term();
+        });
+        assertThrows("NATS-JETSTREAM-ERROR", "not a JetStream subscription", sub () {
+            nsub.nakWithDelay(100ms);
+        });
+        assertNothing(nsub.getMetadata(), "core subscription getMetadata() returns NOTHING");
+
+        # Ordinary subscription receiving messages with a JetStream-style reply address:
+        # messages are settled only for JetStream subscriptions
+        string js_reply = "$JS.ACK.fake.stream.1.1.1.0.0";
+        server.injectMessage("test.size", js_reply, binary("small-with-reply"));
+        *hash<NatsMsgInfo> reply_msg = nsub.nextMsg(5s);
+        assertTrue(exists reply_msg, "core subscription receives normal message with reply address");
+        assertEq(js_reply, reply_msg.reply);
+        assertThrows("NATS-JETSTREAM-ERROR", "not a JetStream subscription", sub () {
+            nsub.ack();
+        });
+        assertThrows("NATS-JETSTREAM-ERROR", "not a JetStream subscription", sub () {
+            nsub.term();
+        });
+        assertNothing(nsub.getMetadata(), "core subscription getMetadata() stays NOTHING");
+
+        server.injectMessage("test.size", js_reply, binary(strmul("q", Limit + 16)));
+        assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
+            nsub.nextMsg(5s);
+        });
+        conn.flush(5s);
+        assertFalse(server.getPublishedSubjects().contains(js_reply),
+            "ordinary subscription does not settle message on reply subject");
 
         # Post-refusal state: connection and subscription remain open and usable
         assertTrue(conn.isConnected(), "connection still connected after refusal");
@@ -384,6 +437,76 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
         *hash<NatsMsgInfo> msg2 = nsub.nextMsg(5s);
         assertTrue(exists msg2, "next message received after refusal");
         assertEq(after_refusal, msg2.data, "payload after refusal matches");
+    }
+
+    concurrentSubscriptionTest() {
+        MockNatsServer server();
+        on_exit server.stop();
+
+        NatsConnection conn(<NatsConnectionOptions>{
+            "url": server.getUrl(),
+            "max_message_size": Limit,
+        });
+        on_exit conn.close();
+        NatsSubscription nsub = conn.subscribe("test.conc");
+        conn.flush(5s);
+
+        int total_good = 24;
+        int total_big = 8;
+        Mutex cm();
+        int got_good = 0;
+        int got_big = 0;
+        list<string> unexpected = ();
+        Counter done(2);
+
+        code reader = sub () {
+            on_exit done.dec();
+            date deadline = now_us() + 10s;
+            while (now_us() < deadline) {
+                {
+                    AutoLock al(cm);
+                    if (got_good >= total_good && got_big >= total_big) {
+                        return;
+                    }
+                }
+                try {
+                    *hash<NatsMsgInfo> m = nsub.nextMsg(100ms);
+                    if (m) {
+                        AutoLock al(cm);
+                        ++got_good;
+                    }
+                    # Exercise concurrent state reader on same subscription
+                    nsub.getMetadata();
+                } catch (hash<ExceptionInfo> ex) {
+                    if (ex.err == "NATS-MESSAGE-TOO-LARGE") {
+                        AutoLock al(cm);
+                        ++got_big;
+                    } else {
+                        AutoLock al(cm);
+                        unexpected += sprintf("%s: %s", ex.err, ex.desc);
+                        return;
+                    }
+                }
+            }
+        };
+
+        background reader();
+        background reader();
+
+        NatsConnection pub(<NatsConnectionOptions>{"url": server.getUrl()});
+        on_exit pub.close();
+        for (int i = 0; i < total_good; ++i) {
+            pub.publish("test.conc", binary(sprintf("ok-%d", i)));
+            if ((i % 3) == 0 && (i / 3) < total_big) {
+                pub.publish("test.conc", binary(strmul("B", Limit + 32)));
+            }
+        }
+        pub.flush(5s);
+
+        done.waitForZero(15s);
+        assertEq((), unexpected, "no unexpected errors during concurrent subscription reads");
+        assertEq(total_good, got_good, "all valid messages received across concurrent readers");
+        assertEq(total_big, got_big, "all oversized messages rejected across concurrent readers");
     }
 
     requestReplyBoundaryTest() {
@@ -599,6 +722,69 @@ public class NatsConnectionMessageSizeTest inherits QUnit::Test {
             assertEq(1, after.size(), "next good message arrives after terminated oversized message");
             assertEq(binary("good5"), after[0].data);
             pull_sub.ack();
+        }
+
+        # 1b. S1: JetStream consumer with NATS_ACK_ALL must NOT terminate oversized messages,
+        #     so an earlier unacknowledged message is still redelivered after ack_wait
+        {
+            string subj = subj_prefix + ".ackall";
+            string durable = "dur_ackall_" + suffix;
+            string deliver_subj = "deliver." + suffix + ".ackall";
+            admin_js.addConsumer(stream_name, <NatsConsumerConfig>{
+                "durable_name": durable,
+                "deliver_subject": deliver_subj,
+                "filter_subject": subj,
+                "ack_policy": NATS_ACK_ALL,
+                "ack_wait": 500,
+                "max_deliver": 5,
+            });
+
+            NatsConnection lim_conn(<NatsConnectionOptions>{
+                "url": url,
+                "max_message_size": Limit,
+            });
+            on_exit lim_conn.close();
+            JetStreamContext lim_js = lim_conn.jetStream();
+            NatsSubscription ackall_sub = lim_js.subscribeWithOptions(subj, <NatsJSSubOptions>{
+                "stream": stream_name,
+                "consumer": durable,
+                "manual_ack": True,
+            });
+
+            admin_js.publish(subj, binary("ackall-good1"));
+            admin_js.publish(subj, binary(strmul("A", Limit + 50)));
+
+            *hash<NatsMsgInfo> g1 = ackall_sub.nextMsg(5s);
+            assertTrue(exists g1, "AckAll consumer receives good1");
+            assertEq(binary("ackall-good1"), g1.data);
+            # Intentionally do NOT acknowledge g1
+
+            # Next message is oversized: raises NATS-MESSAGE-TOO-LARGE without terminating
+            assertThrows("NATS-MESSAGE-TOO-LARGE", sub () {
+                ackall_sub.nextMsg(5s);
+            });
+            assertThrows("NATS-JETSTREAM-ERROR", "no message to acknowledge", sub () {
+                ackall_sub.ack();
+            });
+
+            # After ack_wait (500ms), good1 MUST be redelivered (it was not implicitly acked)
+            *hash<NatsMsgInfo> redeliv_g1;
+            date deadline = now_us() + 5s;
+            while (now_us() < deadline) {
+                try {
+                    *hash<NatsMsgInfo> m = ackall_sub.nextMsg(1s);
+                    if (m && m.data == binary("ackall-good1")) {
+                        redeliv_g1 = m;
+                        break;
+                    }
+                } catch (hash<ExceptionInfo> ex) {
+                    if (ex.err != "NATS-MESSAGE-TOO-LARGE") {
+                        rethrow;
+                    }
+                }
+            }
+            assertTrue(exists redeliv_g1, "AckAll consumer redelivers unacknowledged good1 after oversized message");
+            ackall_sub.ack();
         }
 
         # 2. JetStream push & pull data providers survive oversized messages

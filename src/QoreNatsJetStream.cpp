@@ -879,6 +879,78 @@ QoreHashNode* QoreNatsJetStream::publish(const char* subject, const void* data,
     return h.release();
 }
 
+static bool nats_subject_matches(const char* pattern, const char* subject) {
+    while (*pattern && *subject) {
+        if (*pattern == '>' && pattern[1] == '\0') {
+            return true;
+        }
+        if (*pattern == '*' && (pattern[1] == '.' || pattern[1] == '\0')) {
+            while (*subject && *subject != '.') {
+                ++subject;
+            }
+            ++pattern;
+            if (*pattern == '.' && *subject == '.') {
+                ++pattern;
+                ++subject;
+            }
+            continue;
+        }
+        if (*pattern != *subject) {
+            return false;
+        }
+        ++pattern;
+        ++subject;
+    }
+    return *pattern == '\0' && *subject == '\0';
+}
+
+QoreNatsSubscription* QoreNatsJetStream::makeSubscription(natsSubscription* sub,
+        const char* subject, const char* stream_hint, const char* consumer_hint) {
+    bool settle_oversize = false;
+    if (max_message_size > 0) {
+        jsConsumerInfo* ci = nullptr;
+        jsErrCode jerr{};
+        natsStatus s = natsSubscription_GetConsumerInfo(&ci, sub, nullptr, &jerr);
+        if (s != NATS_OK && consumer_hint && *consumer_hint) {
+            // nats.c leaves sub->jsi->consumer unset when binding an existing consumer,
+            // so fall back to looking up the consumer info directly via js_GetConsumerInfo().
+            if (stream_hint && *stream_hint) {
+                s = js_GetConsumerInfo(&ci, js, stream_hint, consumer_hint, nullptr, &jerr);
+            } else if (subject && *subject) {
+                jsStreamInfoList* slist = nullptr;
+                jsErrCode sjerr{};
+                if (js_Streams(&slist, js, nullptr, &sjerr) == NATS_OK && slist) {
+                    const char* matched_stream = nullptr;
+                    for (int i = 0; i < slist->Count && !matched_stream; ++i) {
+                        jsStreamInfo* si = slist->List[i];
+                        if (!si || !si->Config || !si->Config->Name || !si->Config->Subjects) {
+                            continue;
+                        }
+                        for (int k = 0; k < si->Config->SubjectsLen; ++k) {
+                            if (si->Config->Subjects[k]
+                                && nats_subject_matches(si->Config->Subjects[k], subject)) {
+                                matched_stream = si->Config->Name;
+                                break;
+                            }
+                        }
+                    }
+                    if (matched_stream) {
+                        s = js_GetConsumerInfo(&ci, js, matched_stream, consumer_hint, nullptr, &jerr);
+                    }
+                    jsStreamInfoList_Destroy(slist);
+                }
+            }
+        }
+        if (s == NATS_OK && ci && ci->Config && ci->Config->AckPolicy == js_AckExplicit) {
+            settle_oversize = true;
+        }
+        if (ci) {
+            jsConsumerInfo_Destroy(ci);
+        }
+    }
+    return new QoreNatsSubscription(sub, max_message_size, true, settle_oversize);
+}
+
 QoreNatsSubscription* QoreNatsJetStream::subscribe(const char* subject,
         ExceptionSink* xsink) {
     if (!js) {
@@ -897,7 +969,7 @@ QoreNatsSubscription* QoreNatsJetStream::subscribe(const char* subject,
             "failed to subscribe to JetStream subject '%s'", subject);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub, max_message_size);
+    return makeSubscription(sub, subject);
 }
 
 QoreNatsSubscription* QoreNatsJetStream::pullSubscribe(const char* subject,
@@ -919,7 +991,7 @@ QoreNatsSubscription* QoreNatsJetStream::pullSubscribe(const char* subject,
             subject, durable);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub, max_message_size);
+    return makeSubscription(sub, subject, nullptr, durable);
 }
 
 QoreHashNode* QoreNatsJetStream::publishWithOptions(const char* subject, const void* data,
@@ -1426,7 +1498,8 @@ QoreNatsSubscription* QoreNatsJetStream::subscribeWithOptions(const char* subjec
             "failed to subscribe to subject '%s' with options", subject);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub, max_message_size);
+    return makeSubscription(sub, subject, subOpts.Stream,
+        subOpts.Consumer ? subOpts.Consumer : subOpts.Queue);
 }
 
 QoreNatsSubscription* QoreNatsJetStream::pullSubscribeWithOptions(const char* subject,
@@ -1470,7 +1543,7 @@ QoreNatsSubscription* QoreNatsJetStream::pullSubscribeWithOptions(const char* su
             subject, durable);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub, max_message_size);
+    return makeSubscription(sub, subject, subOpts.Stream, durable);
 }
 
 QoreHashNode* QoreNatsJetStream::pauseConsumer(const char* stream, const char* consumer,

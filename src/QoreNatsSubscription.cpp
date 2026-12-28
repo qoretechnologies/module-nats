@@ -26,18 +26,10 @@
 
 #include "QoreNatsSubscription.h"
 
-#include <cstring>
-
-static void terminate_if_jetstream(natsMsg* msg) {
-    const char* reply = natsMsg_GetReply(msg);
-    if (reply && !strncmp(reply, "$JS.ACK.", 8)) {
-        // Settle the oversized JetStream message as terminated so the server does not redeliver it
-        natsMsg_Term(msg, nullptr);
-    }
-}
-
-QoreNatsSubscription::QoreNatsSubscription(natsSubscription* sub, int64 max_message_size)
-        : sub(sub), max_message_size(max_message_size) {
+QoreNatsSubscription::QoreNatsSubscription(natsSubscription* sub, int64 max_message_size,
+        bool is_jetstream, bool settle_oversize)
+        : sub(sub), max_message_size(max_message_size),
+          is_jetstream(is_jetstream), settle_oversize(settle_oversize) {
 }
 
 QoreNatsSubscription::~QoreNatsSubscription() {
@@ -45,14 +37,37 @@ QoreNatsSubscription::~QoreNatsSubscription() {
         // the subscription and its message belong to the parent (see NatsCreatorProcess)
         return;
     }
-    if (lastMsg) {
-        natsMsg_Destroy(lastMsg);
-        lastMsg = nullptr;
-    }
+    lastMsg.reset();
     if (sub) {
         natsSubscription_Destroy(sub);
         sub = nullptr;
     }
+}
+
+QoreNatsSubscription::OversizedMsgInfo QoreNatsSubscription::handleOversizedMsg(natsMsg* msg,
+        int data_len) const {
+    OversizedMsgInfo info;
+    info.data_len = data_len;
+    if (is_jetstream && settle_oversize) {
+        // Messages are settled only for JetStream subscriptions with explicit acknowledgement
+        info.settle_attempted = true;
+        info.settle_status = natsMsg_Term(msg, nullptr);
+    }
+    return info;
+}
+
+void QoreNatsSubscription::raiseOversizeError(const OversizedMsgInfo& info,
+        ExceptionSink* xsink) const {
+    if (info.settle_attempted && info.settle_status != NATS_OK) {
+        xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+            "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes "
+            "(failed to settle message: %s)",
+            info.data_len, max_message_size, natsStatus_GetText(info.settle_status));
+        return;
+    }
+    xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+        "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+        info.data_len, max_message_size);
 }
 
 QoreHashNode* QoreNatsSubscription::nextMsg(int64 timeout_ms, ExceptionSink* xsink) {
@@ -66,14 +81,24 @@ QoreHashNode* QoreNatsSubscription::nextMsg(int64 timeout_ms, ExceptionSink* xsi
         return nullptr;
     }
 
-    if (!deferred_oversize_lens.empty()) {
-        int data_len = deferred_oversize_lens.front();
-        deferred_oversize_lens.pop_front();
-        setLastMsg(nullptr);
-        xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
-            "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
-            data_len, max_message_size);
-        return nullptr;
+    {
+        OversizedMsgInfo deferred{};
+        bool has_deferred = false;
+        NatsMsgPtr old_msg;
+        {
+            AutoLocker al(state_lock);
+            if (!deferred_oversize.empty()) {
+                deferred = deferred_oversize.front();
+                deferred_oversize.pop_front();
+                old_msg = std::move(lastMsg);
+                has_deferred = true;
+            }
+        }
+        old_msg.reset();
+        if (has_deferred) {
+            raiseOversizeError(deferred, xsink);
+            return nullptr;
+        }
     }
 
     int64 remaining_ms = timeout_ms;
@@ -88,30 +113,37 @@ QoreHashNode* QoreNatsSubscription::nextMsg(int64 timeout_ms, ExceptionSink* xsi
         int64 effective_timeout = infinite ? QORE_IO_POLL_INTERVAL_MS :
             (remaining_ms > QORE_IO_POLL_INTERVAL_MS ? QORE_IO_POLL_INTERVAL_MS : remaining_ms);
 
-        natsMsg* msg = nullptr;
-        natsStatus s = natsSubscription_NextMsg(&msg, sub, effective_timeout);
+        natsMsg* raw_msg = nullptr;
+        natsStatus s = natsSubscription_NextMsg(&raw_msg, sub, effective_timeout);
 
         if (s == NATS_OK) {
+            NatsMsgPtr msg(raw_msg, NatsMsgDeleter{creator});
             if (max_message_size > 0) {
-                int data_len = natsMsg_GetDataLength(msg);
+                int data_len = natsMsg_GetDataLength(msg.get());
                 if (data_len > max_message_size) {
-                    terminate_if_jetstream(msg);
-                    natsMsg_Destroy(msg);
+                    OversizedMsgInfo info = handleOversizedMsg(msg.get(), data_len);
+                    msg.reset();
                     setLastMsg(nullptr);
-                    xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
-                        "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
-                        data_len, max_message_size);
+                    raiseOversizeError(info, xsink);
                     return nullptr;
                 }
             }
-            // Clear old lastMsg and store new one for JetStream ack
-            if (lastMsg) {
-                natsMsg_Destroy(lastMsg);
-            }
-            lastMsg = msg;
 
-            // Convert to hash (does not destroy msg)
-            return nats_msg_to_hash(msg, xsink);
+            // Convert to hash before publishing msg to lastMsg so no concurrent reader can race with conversion
+            QoreHashNode* h = nats_msg_to_hash(msg.get(), xsink);
+            if (*xsink) {
+                return nullptr;
+            }
+
+            // Swap lastMsg under lock and destroy old message outside lock
+            NatsMsgPtr old_msg;
+            {
+                AutoLocker al(state_lock);
+                old_msg = std::move(lastMsg);
+                lastMsg = std::move(msg);
+            }
+            old_msg.reset();
+            return h;
         }
 
         if (s == NATS_TIMEOUT) {
@@ -187,14 +219,24 @@ QoreListNode* QoreNatsSubscription::fetch(int batch, int64 timeout_ms, Exception
         return nullptr;
     }
 
-    if (!deferred_oversize_lens.empty()) {
-        int data_len = deferred_oversize_lens.front();
-        deferred_oversize_lens.pop_front();
-        setLastMsg(nullptr);
-        xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
-            "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
-            data_len, max_message_size);
-        return nullptr;
+    {
+        OversizedMsgInfo deferred{};
+        bool has_deferred = false;
+        NatsMsgPtr old_msg;
+        {
+            AutoLocker al(state_lock);
+            if (!deferred_oversize.empty()) {
+                deferred = deferred_oversize.front();
+                deferred_oversize.pop_front();
+                old_msg = std::move(lastMsg);
+                has_deferred = true;
+            }
+        }
+        old_msg.reset();
+        if (has_deferred) {
+            raiseOversizeError(deferred, xsink);
+            return nullptr;
+        }
     }
 
     int64 remaining_ms = timeout_ms;
@@ -214,41 +256,53 @@ QoreListNode* QoreNatsSubscription::fetch(int batch, int64 timeout_ms, Exception
         if (s == NATS_OK) {
             ReferenceHolder<QoreListNode> result(
                 new QoreListNode(hashdeclNatsMsgInfo->getTypeInfo(true)), xsink);
+            NatsMsgPtr batch_last;
+            std::deque<OversizedMsgInfo> batch_oversize;
             for (int i = 0; i < list.Count; ++i) {
+                NatsMsgPtr msg(list.Msgs[i], NatsMsgDeleter{creator});
+                list.Msgs[i] = nullptr;
                 if (max_message_size > 0) {
-                    int data_len = natsMsg_GetDataLength(list.Msgs[i]);
+                    int data_len = natsMsg_GetDataLength(msg.get());
                     if (data_len > max_message_size) {
-                        terminate_if_jetstream(list.Msgs[i]);
-                        natsMsg_Destroy(list.Msgs[i]);
-                        list.Msgs[i] = nullptr;
-                        deferred_oversize_lens.push_back(data_len);
+                        batch_oversize.push_back(handleOversizedMsg(msg.get(), data_len));
                         continue;
                     }
                 }
-                if (lastMsg) {
-                    natsMsg_Destroy(lastMsg);
-                }
-                lastMsg = list.Msgs[i];
-                list.Msgs[i] = nullptr;
 
-                QoreHashNode* h = nats_msg_to_hash(lastMsg, xsink);
+                QoreHashNode* h = nats_msg_to_hash(msg.get(), xsink);
                 if (*xsink) {
                     natsMsgList_Destroy(&list);
                     return nullptr;
                 }
+                batch_last = std::move(msg);
                 result->push(h, xsink);
             }
             natsMsgList_Destroy(&list);
+
+            NatsMsgPtr old_msg;
+            OversizedMsgInfo immediate_oversize{};
+            bool raise_now = false;
+            {
+                AutoLocker al(state_lock);
+                for (const auto& ov : batch_oversize) {
+                    deferred_oversize.push_back(ov);
+                }
+                if (batch_last) {
+                    old_msg = std::move(lastMsg);
+                    lastMsg = std::move(batch_last);
+                } else if (result->empty() && !deferred_oversize.empty()) {
+                    immediate_oversize = deferred_oversize.front();
+                    deferred_oversize.pop_front();
+                    old_msg = std::move(lastMsg);
+                    raise_now = true;
+                }
+            }
+            old_msg.reset();
             if (!result->empty()) {
                 return result.release();
             }
-            if (!deferred_oversize_lens.empty()) {
-                int data_len = deferred_oversize_lens.front();
-                deferred_oversize_lens.pop_front();
-                setLastMsg(nullptr);
-                xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
-                    "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
-                    data_len, max_message_size);
+            if (raise_now) {
+                raiseOversizeError(immediate_oversize, xsink);
                 return nullptr;
             }
             return result.release();
@@ -328,18 +382,31 @@ int64 QoreNatsSubscription::getPendingMsgs(ExceptionSink* xsink) const {
 }
 
 void QoreNatsSubscription::setLastMsg(natsMsg* msg) {
-    if (lastMsg) {
-        natsMsg_Destroy(lastMsg);
+    NatsMsgPtr next_msg(msg, NatsMsgDeleter{creator});
+    NatsMsgPtr old_msg;
+    {
+        AutoLocker al(state_lock);
+        old_msg = std::move(lastMsg);
+        lastMsg = std::move(next_msg);
     }
-    lastMsg = msg;
+    old_msg.reset();
 }
 
 int QoreNatsSubscription::ack(ExceptionSink* xsink) {
-    if (!lastMsg) {
+    if (!is_jetstream) {
+        xsink->raiseException("NATS-JETSTREAM-ERROR", "subscription is not a JetStream subscription");
+        return -1;
+    }
+    NatsMsgPtr msg;
+    {
+        AutoLocker al(state_lock);
+        msg = lastMsg;
+    }
+    if (!msg) {
         xsink->raiseException("NATS-JETSTREAM-ERROR", "no message to acknowledge");
         return -1;
     }
-    natsStatus s = natsMsg_Ack(lastMsg, nullptr);
+    natsStatus s = natsMsg_Ack(msg.get(), nullptr);
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-JETSTREAM-ERROR", s, "failed to acknowledge message");
         return -1;
@@ -348,11 +415,20 @@ int QoreNatsSubscription::ack(ExceptionSink* xsink) {
 }
 
 int QoreNatsSubscription::nak(ExceptionSink* xsink) {
-    if (!lastMsg) {
+    if (!is_jetstream) {
+        xsink->raiseException("NATS-JETSTREAM-ERROR", "subscription is not a JetStream subscription");
+        return -1;
+    }
+    NatsMsgPtr msg;
+    {
+        AutoLocker al(state_lock);
+        msg = lastMsg;
+    }
+    if (!msg) {
         xsink->raiseException("NATS-JETSTREAM-ERROR", "no message to negative-acknowledge");
         return -1;
     }
-    natsStatus s = natsMsg_Nak(lastMsg, nullptr);
+    natsStatus s = natsMsg_Nak(msg.get(), nullptr);
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-JETSTREAM-ERROR", s,
             "failed to negative-acknowledge message");
@@ -362,12 +438,21 @@ int QoreNatsSubscription::nak(ExceptionSink* xsink) {
 }
 
 int QoreNatsSubscription::inProgress(ExceptionSink* xsink) {
-    if (!lastMsg) {
+    if (!is_jetstream) {
+        xsink->raiseException("NATS-JETSTREAM-ERROR", "subscription is not a JetStream subscription");
+        return -1;
+    }
+    NatsMsgPtr msg;
+    {
+        AutoLocker al(state_lock);
+        msg = lastMsg;
+    }
+    if (!msg) {
         xsink->raiseException("NATS-JETSTREAM-ERROR",
             "no message to mark as in-progress");
         return -1;
     }
-    natsStatus s = natsMsg_InProgress(lastMsg, nullptr);
+    natsStatus s = natsMsg_InProgress(msg.get(), nullptr);
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-JETSTREAM-ERROR", s,
             "failed to mark message as in-progress");
@@ -377,12 +462,21 @@ int QoreNatsSubscription::inProgress(ExceptionSink* xsink) {
 }
 
 int QoreNatsSubscription::term(ExceptionSink* xsink) {
-    if (!lastMsg) {
+    if (!is_jetstream) {
+        xsink->raiseException("NATS-JETSTREAM-ERROR", "subscription is not a JetStream subscription");
+        return -1;
+    }
+    NatsMsgPtr msg;
+    {
+        AutoLocker al(state_lock);
+        msg = lastMsg;
+    }
+    if (!msg) {
         xsink->raiseException("NATS-JETSTREAM-ERROR",
             "no message to terminate");
         return -1;
     }
-    natsStatus s = natsMsg_Term(lastMsg, nullptr);
+    natsStatus s = natsMsg_Term(msg.get(), nullptr);
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-JETSTREAM-ERROR", s,
             "failed to terminate message delivery");
@@ -392,12 +486,21 @@ int QoreNatsSubscription::term(ExceptionSink* xsink) {
 }
 
 int QoreNatsSubscription::nakWithDelay(int64 delay_ms, ExceptionSink* xsink) {
-    if (!lastMsg) {
+    if (!is_jetstream) {
+        xsink->raiseException("NATS-JETSTREAM-ERROR", "subscription is not a JetStream subscription");
+        return -1;
+    }
+    NatsMsgPtr msg;
+    {
+        AutoLocker al(state_lock);
+        msg = lastMsg;
+    }
+    if (!msg) {
         xsink->raiseException("NATS-SUBSCRIBE-ERROR",
             "no message to negative-acknowledge with delay");
         return -1;
     }
-    natsStatus s = natsMsg_NakWithDelay(lastMsg, delay_ms * 1000000LL, nullptr);
+    natsStatus s = natsMsg_NakWithDelay(msg.get(), delay_ms * 1000000LL, nullptr);
     if (s != NATS_OK) {
         nats_error(xsink, "NATS-SUBSCRIBE-ERROR", s,
             "failed to negative-acknowledge message with delay");
@@ -534,12 +637,20 @@ int QoreNatsSubscription::setPendingLimits(int msg_limit, int bytes_limit,
 }
 
 QoreHashNode* QoreNatsSubscription::getMetadata(ExceptionSink* xsink) {
-    if (!lastMsg) {
+    if (!is_jetstream) {
+        return nullptr;
+    }
+    NatsMsgPtr msg;
+    {
+        AutoLocker al(state_lock);
+        msg = lastMsg;
+    }
+    if (!msg) {
         return nullptr;
     }
 
     jsMsgMetaData* meta = nullptr;
-    natsStatus s = natsMsg_GetMetaData(&meta, lastMsg);
+    natsStatus s = natsMsg_GetMetaData(&meta, msg.get());
     if (s != NATS_OK) {
         // Not a JetStream message or no metadata - not an error
         return nullptr;

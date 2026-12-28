@@ -39,8 +39,12 @@ while (*hash<NatsMsgInfo> msg = sub.nextMsg(5s)) {
 sub.unsubscribe();
     @endcode
 
-    @note NatsSubscription objects are created by @ref NatsConnection::subscribe()
-    or @ref NatsConnection::queueSubscribe() — not directly instantiated.
+    @note NatsSubscription objects are created by @ref NatsConnection::subscribe(),
+    @ref NatsConnection::queueSubscribe(), or @ref JetStreamContext subscribe methods — not directly instantiated.
+    Internal subscription state is synchronized across threads, so concurrent calls on the same subscription do not
+    corrupt memory; however, @ref ack(), @ref nak(), @ref inProgress(), @ref term(), @ref nakWithDelay(), and
+    @ref getMetadata() operate on the most recently received message, so callers that acknowledge messages should
+    consume and settle messages sequentially from a single reader loop.
 
     @since %nats 1.0
 */
@@ -182,7 +186,10 @@ int NatsSubscription::getPendingMsgs() {
 }
 
 //! Acknowledges the last received JetStream message
-/** @throw NATS-JETSTREAM-ERROR if there is no message to acknowledge or the ack fails
+/** Messages are settled only for JetStream subscriptions.
+
+    @throw NATS-JETSTREAM-ERROR if this is not a JetStream subscription, there is no message to acknowledge, or the
+    ack fails
 
     @since %nats 1.0
 */
@@ -191,7 +198,9 @@ nothing NatsSubscription::ack() {
 }
 
 //! Negative-acknowledges the last received JetStream message (requests redelivery)
-/** @throw NATS-JETSTREAM-ERROR if the nak fails
+/** Messages are settled only for JetStream subscriptions.
+
+    @throw NATS-JETSTREAM-ERROR if this is not a JetStream subscription or the nak fails
 
     @since %nats 1.0
 */
@@ -200,9 +209,9 @@ nothing NatsSubscription::nak() {
 }
 
 //! Signals that processing of the last JetStream message is still in progress
-/** Resets the server's redelivery timer.
+/** Resets the server's redelivery timer. Messages are settled only for JetStream subscriptions.
 
-    @throw NATS-JETSTREAM-ERROR if the operation fails
+    @throw NATS-JETSTREAM-ERROR if this is not a JetStream subscription or the operation fails
 
     @since %nats 1.0
 */
@@ -211,9 +220,9 @@ nothing NatsSubscription::inProgress() {
 }
 
 //! Terminates delivery of the last JetStream message
-/** The message will not be redelivered.
+/** The message will not be redelivered. Messages are settled only for JetStream subscriptions.
 
-    @throw NATS-JETSTREAM-ERROR if the operation fails
+    @throw NATS-JETSTREAM-ERROR if this is not a JetStream subscription or the operation fails
 
     @since %nats 1.0
 */
@@ -221,9 +230,12 @@ nothing NatsSubscription::term() {
     sub->term(xsink);
 }
 
-//! Negative acknowledges the last received message with a redelivery delay
-/** @param delay_ms the redelivery delay
+//! Negative acknowledges the last received JetStream message with a redelivery delay
+/** Messages are settled only for JetStream subscriptions.
 
+    @param delay_ms the redelivery delay
+
+    @throw NATS-JETSTREAM-ERROR if this is not a JetStream subscription
     @throw NATS-SUBSCRIBE-ERROR if no message to acknowledge or the operation fails
 
     @since %nats 1.0
