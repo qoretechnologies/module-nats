@@ -34,7 +34,7 @@
 class QoreNatsSubscription : public AbstractPrivateData {
 public:
     //! Constructor - takes ownership of the subscription
-    DLLLOCAL QoreNatsSubscription(natsSubscription* sub);
+    DLLLOCAL QoreNatsSubscription(natsSubscription* sub, int64 max_message_size = 0);
 
     //! Destructor
     DLLLOCAL virtual ~QoreNatsSubscription();
@@ -115,6 +115,8 @@ private:
     NatsCreatorProcess creator;
     natsSubscription* sub = nullptr;
     natsMsg* lastMsg = nullptr;
+    //! Maximum payload size in bytes for a single received message (0 = no limit)
+    int64 max_message_size = 0;
 
     // non-copyable
     QoreNatsSubscription(const QoreNatsSubscription&) = delete;

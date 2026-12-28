@@ -86,6 +86,32 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                     "Must be used together with `username`.",
                 "sensitive": True,
             },
+            "max_message_size": <DataProviderOptionInfo>{
+                "display_name": "Maximum message size",
+                "short_desc": "Maximum size in bytes of a single received message payload",
+                "type": AbstractDataProviderTypeMap."int",
+                "desc": "Maximum size in bytes of a single received message payload; `0` (default) means no "
+                    "limit.\n\n"
+                    "**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before "
+                    "buffering it in the C client; this limit is enforced when messages are delivered from `nats.c`.",
+                "default_value": 0,
+            },
+            "max_pending_msgs": <DataProviderOptionInfo>{
+                "display_name": "Maximum pending messages",
+                "short_desc": "Maximum pending inbound messages per subscription",
+                "type": AbstractDataProviderTypeMap."int",
+                "desc": "Maximum number of inbound messages buffered per subscription by `nats.c`; `0` (default) "
+                    "uses `nats.c`'s default (`65536`).",
+                "default_value": 0,
+            },
+            "max_pending_bytes": <DataProviderOptionInfo>{
+                "display_name": "Maximum pending bytes",
+                "short_desc": "Maximum pending inbound bytes per subscription",
+                "type": AbstractDataProviderTypeMap."int",
+                "desc": "Maximum number of inbound bytes buffered per subscription by `nats.c`; `0` (default) "
+                    "uses `nats.c`'s default (`64 MiB`).",
+                "default_value": 0,
+            },
             "ssl_ca_file": <DataProviderOptionInfo>{
                 "display_name": "SSL CA file",
                 "short_desc": "The CA certificates that verify the server",

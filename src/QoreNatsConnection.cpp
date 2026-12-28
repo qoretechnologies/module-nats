@@ -507,26 +507,44 @@ int QoreNatsConnection::configureOptions(const QoreHashNode* options, QoreProgra
         }
     }
 
-    // Max pending messages
+    // Max pending messages (0 = leave nats.c default)
     v = options->getKeyValue("max_pending_msgs");
     if (v.getType() == NT_INT) {
-        s = natsOptions_SetMaxPendingMsgs(opts, (int)v.getAsBigInt());
-        if (s != NATS_OK) {
-            nats_error(xsink, "NATS-CONNECTION-ERROR", s,
-                "failed to set max pending messages");
-            return -1;
+        int64 val = v.getAsBigInt();
+        if (val != 0) {
+            s = natsOptions_SetMaxPendingMsgs(opts, (int)val);
+            if (s != NATS_OK) {
+                nats_error(xsink, "NATS-CONNECTION-ERROR", s,
+                    "failed to set max pending messages");
+                return -1;
+            }
         }
     }
 
-    // Max pending bytes
+    // Max pending bytes (0 = leave nats.c default)
     v = options->getKeyValue("max_pending_bytes");
     if (v.getType() == NT_INT) {
-        s = natsOptions_SetMaxPendingBytes(opts, v.getAsBigInt());
-        if (s != NATS_OK) {
-            nats_error(xsink, "NATS-CONNECTION-ERROR", s,
-                "failed to set max pending bytes");
+        int64 val = v.getAsBigInt();
+        if (val != 0) {
+            s = natsOptions_SetMaxPendingBytes(opts, val);
+            if (s != NATS_OK) {
+                nats_error(xsink, "NATS-CONNECTION-ERROR", s,
+                    "failed to set max pending bytes");
+                return -1;
+            }
+        }
+    }
+
+    // Max single received message payload size in bytes (0 = no limit)
+    v = options->getKeyValue("max_message_size");
+    if (v.getType() == NT_INT) {
+        int64 mms = v.getAsBigInt();
+        if (mms < 0) {
+            xsink->raiseException("NATS-CONNECTION-ERROR",
+                "max_message_size must not be negative; got " QLLD, mms);
             return -1;
         }
+        max_message_size = mms;
     }
 
     // Fail requests on disconnect
@@ -1116,6 +1134,15 @@ QoreHashNode* QoreNatsConnection::request(const char* subject, const void* data,
             "request to subject '%s': no responders available", subject);
         return nullptr;
     }
+    if (max_message_size > 0) {
+        int reply_len = natsMsg_GetDataLength(reply);
+        if (reply_len > max_message_size) {
+            xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                "received NATS reply payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                reply_len, max_message_size);
+            return nullptr;
+        }
+    }
     return nats_msg_to_hash(reply, xsink);
 }
 
@@ -1133,7 +1160,7 @@ QoreNatsSubscription* QoreNatsConnection::subscribe(const char* subject,
             "failed to subscribe to subject '%s'", subject);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub);
+    return new QoreNatsSubscription(sub, max_message_size);
 }
 
 QoreNatsSubscription* QoreNatsConnection::queueSubscribe(const char* subject,
@@ -1150,7 +1177,7 @@ QoreNatsSubscription* QoreNatsConnection::queueSubscribe(const char* subject,
             "failed to queue subscribe to subject '%s' queue '%s'", subject, queue);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub);
+    return new QoreNatsSubscription(sub, max_message_size);
 }
 
 QoreNatsJetStream* QoreNatsConnection::jetStream(ExceptionSink* xsink) {
@@ -1158,7 +1185,7 @@ QoreNatsJetStream* QoreNatsConnection::jetStream(ExceptionSink* xsink) {
         xsink->raiseException("NATS-JETSTREAM-ERROR", "not connected");
         return nullptr;
     }
-    QoreNatsJetStream* rv = new QoreNatsJetStream(conn, xsink);
+    QoreNatsJetStream* rv = new QoreNatsJetStream(conn, xsink, max_message_size);
     if (*xsink) {
         rv->deref(xsink);
         return nullptr;

@@ -253,6 +253,16 @@ hashdecl Qore::Nats::NatsConnectionOptions {
     //! Maximum number of pending bytes per subscription
     *int max_pending_bytes;
 
+    //! Maximum size in bytes of a single received message payload (0 or NOTHING = no limit)
+    /** Note: \c nats.c does not offer a wire-level limit on the size of a single incoming message before
+        buffering it in the C client; this limit is enforced when a message is delivered from \c nats.c
+        (in subscriptions, request replies, and JetStream message reads), raising \c NATS-MESSAGE-TOO-LARGE
+        without copying the payload into %Qore. Use \c max_pending_bytes and \c max_pending_msgs to bound
+        \c nats.c's per-subscription receive buffer; outgoing message size is bounded by the server's
+        \c max_payload limit.
+    */
+    *int max_message_size;
+
     //! If True, pending requests will fail immediately on disconnect
     *bool fail_requests_on_disconnect;
 

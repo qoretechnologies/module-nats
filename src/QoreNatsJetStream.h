@@ -38,7 +38,7 @@ struct NatsStringStorage;
 class QoreNatsJetStream : public AbstractPrivateData {
 public:
     //! Constructor - creates a JetStream context from a connection
-    DLLLOCAL QoreNatsJetStream(natsConnection* conn, ExceptionSink* xsink);
+    DLLLOCAL QoreNatsJetStream(natsConnection* conn, ExceptionSink* xsink, int64 max_message_size = 0);
 
     //! Destructor
     DLLLOCAL virtual ~QoreNatsJetStream();
@@ -118,6 +118,7 @@ private:
     NatsCreatorProcess creator;
     jsCtx* js = nullptr;
     natsConnection* conn = nullptr;  // borrowed reference
+    int64 max_message_size = 0;
 
     //! Helper: configure jsStreamConfig from hash
     DLLLOCAL int configureStreamConfig(jsStreamConfig* cfg, const QoreHashNode* config,

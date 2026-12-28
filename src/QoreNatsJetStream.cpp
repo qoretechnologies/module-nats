@@ -42,8 +42,8 @@ struct NatsStringStorage {
     }
 };
 
-QoreNatsJetStream::QoreNatsJetStream(natsConnection* conn, ExceptionSink* xsink)
-        : conn(conn) {
+QoreNatsJetStream::QoreNatsJetStream(natsConnection* conn, ExceptionSink* xsink, int64 max_message_size)
+        : conn(conn), max_message_size(max_message_size) {
     jsOptions jo;
     jsOptions_Init(&jo);
     natsStatus s = natsConnection_JetStream(&js, conn, &jo);
@@ -897,7 +897,7 @@ QoreNatsSubscription* QoreNatsJetStream::subscribe(const char* subject,
             "failed to subscribe to JetStream subject '%s'", subject);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub);
+    return new QoreNatsSubscription(sub, max_message_size);
 }
 
 QoreNatsSubscription* QoreNatsJetStream::pullSubscribe(const char* subject,
@@ -919,7 +919,7 @@ QoreNatsSubscription* QoreNatsJetStream::pullSubscribe(const char* subject,
             subject, durable);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub);
+    return new QoreNatsSubscription(sub, max_message_size);
 }
 
 QoreHashNode* QoreNatsJetStream::publishWithOptions(const char* subject, const void* data,
@@ -1280,6 +1280,17 @@ QoreHashNode* QoreNatsJetStream::getMsg(const char* stream, uint64_t seq,
         return nullptr;
     }
 
+    if (max_message_size > 0) {
+        int data_len = natsMsg_GetDataLength(msg);
+        if (data_len > max_message_size) {
+            natsMsg_Destroy(msg);
+            xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                data_len, max_message_size);
+            return nullptr;
+        }
+    }
+
     QoreHashNode* rv = nats_msg_to_hash(msg, xsink);
     natsMsg_Destroy(msg);
     return rv;
@@ -1306,6 +1317,17 @@ QoreHashNode* QoreNatsJetStream::getLastMsg(const char* stream, const char* subj
             "failed to get last message for subject '%s' from stream '%s'",
             subject, stream);
         return nullptr;
+    }
+
+    if (max_message_size > 0) {
+        int data_len = natsMsg_GetDataLength(msg);
+        if (data_len > max_message_size) {
+            natsMsg_Destroy(msg);
+            xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                data_len, max_message_size);
+            return nullptr;
+        }
     }
 
     QoreHashNode* rv = nats_msg_to_hash(msg, xsink);
@@ -1404,7 +1426,7 @@ QoreNatsSubscription* QoreNatsJetStream::subscribeWithOptions(const char* subjec
             "failed to subscribe to subject '%s' with options", subject);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub);
+    return new QoreNatsSubscription(sub, max_message_size);
 }
 
 QoreNatsSubscription* QoreNatsJetStream::pullSubscribeWithOptions(const char* subject,
@@ -1448,7 +1470,7 @@ QoreNatsSubscription* QoreNatsJetStream::pullSubscribeWithOptions(const char* su
             subject, durable);
         return nullptr;
     }
-    return new QoreNatsSubscription(sub);
+    return new QoreNatsSubscription(sub, max_message_size);
 }
 
 QoreHashNode* QoreNatsJetStream::pauseConsumer(const char* stream, const char* consumer,

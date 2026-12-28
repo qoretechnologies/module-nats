@@ -26,7 +26,8 @@
 
 #include "QoreNatsSubscription.h"
 
-QoreNatsSubscription::QoreNatsSubscription(natsSubscription* sub) : sub(sub) {
+QoreNatsSubscription::QoreNatsSubscription(natsSubscription* sub, int64 max_message_size)
+        : sub(sub), max_message_size(max_message_size) {
 }
 
 QoreNatsSubscription::~QoreNatsSubscription() {
@@ -71,6 +72,16 @@ QoreHashNode* QoreNatsSubscription::nextMsg(int64 timeout_ms, ExceptionSink* xsi
         natsStatus s = natsSubscription_NextMsg(&msg, sub, effective_timeout);
 
         if (s == NATS_OK) {
+            if (max_message_size > 0) {
+                int data_len = natsMsg_GetDataLength(msg);
+                if (data_len > max_message_size) {
+                    natsMsg_Destroy(msg);
+                    xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                        "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                        data_len, max_message_size);
+                    return nullptr;
+                }
+            }
             // Clear old lastMsg and store new one for JetStream ack
             if (lastMsg) {
                 natsMsg_Destroy(lastMsg);
@@ -172,6 +183,16 @@ QoreListNode* QoreNatsSubscription::fetch(int batch, int64 timeout_ms, Exception
             ReferenceHolder<QoreListNode> result(
                 new QoreListNode(hashdeclNatsMsgInfo->getTypeInfo(true)), xsink);
             for (int i = 0; i < list.Count; ++i) {
+                if (max_message_size > 0) {
+                    int data_len = natsMsg_GetDataLength(list.Msgs[i]);
+                    if (data_len > max_message_size) {
+                        natsMsgList_Destroy(&list);
+                        xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                            "received NATS message payload of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                            data_len, max_message_size);
+                        return nullptr;
+                    }
+                }
                 if (lastMsg) {
                     natsMsg_Destroy(lastMsg);
                 }

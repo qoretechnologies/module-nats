@@ -79,6 +79,35 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
                         "Must be used together with `username`.",
                     "sensitive": True,
                 },
+                "max_message_size": <ConnectionOptionInfo>{
+                    "display_name": "Maximum message size",
+                    "short_desc": "Maximum size in bytes of a single received message payload",
+                    "type": "int",
+                    "desc": "Maximum size in bytes of a single received message payload; `0` (default) means no "
+                        "limit.\n\n"
+                        "**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before "
+                        "buffering it in the C client; this limit is enforced when messages are delivered from "
+                        "`nats.c` (raising `NATS-MESSAGE-TOO-LARGE` without copying the payload into Qore). Use "
+                        "`max_pending_bytes` and `max_pending_msgs` to bound `nats.c`'s per-subscription receive "
+                        "buffer.",
+                    "default_value": 0,
+                },
+                "max_pending_msgs": <ConnectionOptionInfo>{
+                    "display_name": "Maximum pending messages",
+                    "short_desc": "Maximum pending inbound messages per subscription",
+                    "type": "int",
+                    "desc": "Maximum number of inbound messages buffered per subscription by `nats.c` before "
+                        "slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`65536`).",
+                    "default_value": 0,
+                },
+                "max_pending_bytes": <ConnectionOptionInfo>{
+                    "display_name": "Maximum pending bytes",
+                    "short_desc": "Maximum pending inbound bytes per subscription",
+                    "type": "int",
+                    "desc": "Maximum number of inbound bytes buffered per subscription by `nats.c` before "
+                        "slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`64 MiB`).",
+                    "default_value": 0,
+                },
             },
         });
     }
@@ -87,6 +116,7 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
     constructor(string name, string desc, string url, hash<auto> attr = {},
             hash<auto> options = {}, *LoggerInterface logger)
             : AbstractConnectionWithInfo(name, desc, url, attr, options, logger) {
+        checkSizeOptions();
     }
 
     #! Creates the NatsConnectionProvider object from a config hash
@@ -108,6 +138,17 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
         @throw CONNECTION-OPTION-ERROR missing or invalid connection option or attribute
     */
     constructor(hash<auto> config, *hash<auto> attr) : AbstractConnectionWithInfo(config, attr) {
+        checkSizeOptions();
+    }
+
+    #! Validates non-negative size/pending limit connection options
+    private checkSizeOptions() {
+        foreach string opt in (("max_message_size", "max_pending_msgs", "max_pending_bytes")) {
+            if (exists opts{opt} && opts{opt} < 0) {
+                throw "CONNECTION-OPTION-ERROR", sprintf("connection %y: %s option must not be negative; got %d",
+                    name, opt, opts{opt});
+            }
+        }
     }
 
     #! Returns the string type name for the connection object
