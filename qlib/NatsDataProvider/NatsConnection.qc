@@ -93,8 +93,9 @@ public class NatsConnectionProvider inherits ConnectionProvider::AbstractConnect
                         "redeliver them (on streams with work-queue or interest retention, terminating a message "
                         "can remove it from the stream permanently); on `NATS_ACK_ALL` consumers, oversized "
                         "messages are not terminated so earlier unacknowledged messages are not acknowledged "
-                        "implicitly. Use `max_pending_bytes` and `max_pending_msgs` to bound `nats.c`'s "
-                        "per-subscription receive buffer.",
+                        "implicitly; if consumer settings cannot be retrieved, oversized messages are not settled "
+                        "and will be redelivered until the consumer's delivery limit. Use `max_pending_bytes` and "
+                        "`max_pending_msgs` to bound `nats.c`'s per-subscription receive buffer.",
                     "default_value": 0,
                 },
                 "max_pending_msgs": <ConnectionOptionInfo>{

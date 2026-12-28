@@ -142,6 +142,10 @@ client.subscribe("events.>", sub (hash<NatsMsgInfo> msg) {
       @ref Nats::NatsChannelKVWatch "NatsChannelKVWatch" log and continue running after
       \c NATS-MESSAGE-TOO-LARGE and slow-consumer drops instead of closing the channel
       (<a href="https://github.com/qoretechnologies/qore/issues/10301">qore#10301</a>)
+    - added an optional \c logger parameter to
+      @ref Nats::NatsClient::channelSubscribe() "NatsClient::channelSubscribe()" and
+      @ref Nats::NatsClient::channelQueueSubscribe() "NatsClient::channelQueueSubscribe()"
+      (<a href="https://github.com/qoretechnologies/qore/issues/10301">qore#10301</a>)
 
     @section natsutil_v1_1 NatsUtil Module Version 1.1
     - added @ref Nats::NatsHelper::getConnectionOptions() "NatsHelper::getConnectionOptions()", which returns the

@@ -263,8 +263,10 @@ hashdecl Qore::Nats::NatsConnectionOptions {
         redeliver them (note that on streams with work-queue or interest retention, terminating a message can remove
         it from the stream permanently); on consumers with \c NATS_ACK_ALL, oversized messages are not terminated so
         earlier unacknowledged messages are not acknowledged implicitly (the next acknowledgement of a later message
-        covers them). Use \c max_pending_bytes and \c max_pending_msgs to bound \c nats.c's per-subscription receive
-        buffer; outgoing message size is bounded by the server's \c max_payload limit.
+        covers them). If consumer settings cannot be retrieved when the subscription is created, oversized messages
+        are not settled and will be redelivered until the consumer's delivery limit. Use \c max_pending_bytes and
+        \c max_pending_msgs to bound \c nats.c's per-subscription receive buffer; outgoing message size is bounded by
+        the server's \c max_payload limit.
     */
     *int max_message_size;
 

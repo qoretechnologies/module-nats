@@ -10,10 +10,26 @@
       JetStream \c getMsg()/\c getLastMsg(), and Key-Value store \c get(), \c history(), and \c watch() reads,
       raising \c NATS-MESSAGE-TOO-LARGE without copying oversized payloads into %Qore
       (<a href="https://github.com/qoretechnologies/qore/issues/10301">qore#10301</a>)
-    - oversized JetStream messages received on a subscription are settled with \c natsMsg_Term() so the server does
-      not redeliver them, \c fetch() returns the valid messages of a batch and defers \c NATS-MESSAGE-TOO-LARGE to
-      the next call, and \c lastMsg is cleared when \c NATS-MESSAGE-TOO-LARGE is raised so a subsequent \c ack()
-      cannot acknowledge an earlier message
+    - oversized JetStream messages received on a subscription are settled with \c natsMsg_Term() only for consumers
+      with explicit acknowledgement (\c NATS_ACK_EXPLICIT); on \c NATS_ACK_ALL consumers or if consumer settings
+      cannot be retrieved, oversized messages are not terminated (and on streams with work-queue or interest
+      retention, terminating an oversized message can remove it from the stream permanently); \c fetch() returns the
+      valid messages of a batch and defers \c NATS-MESSAGE-TOO-LARGE to the next call, and \c lastMsg is cleared
+      when \c NATS-MESSAGE-TOO-LARGE is raised so a subsequent \c ack() cannot acknowledge an earlier message
+      (<a href="https://github.com/qoretechnologies/qore/issues/10301">qore#10301</a>)
+    - behaviour change: @ref Qore::Nats::NatsSubscription::ack() "ack()",
+      @ref Qore::Nats::NatsSubscription::nak() "nak()",
+      @ref Qore::Nats::NatsSubscription::inProgress() "inProgress()",
+      @ref Qore::Nats::NatsSubscription::term() "term()", and
+      @ref Qore::Nats::NatsSubscription::nakWithDelay() "nakWithDelay()" now raise \c NATS-JETSTREAM-ERROR on an
+      ordinary (non-JetStream) subscription, and
+      @ref Qore::Nats::NatsSubscription::getMetadata() "getMetadata()" returns @ref nothing "NOTHING" there; a
+      program that reads the deliver subject of a push consumer with
+      @ref Qore::Nats::NatsConnection::subscribe() "NatsConnection::subscribe()" and acknowledges messages must use
+      a JetStream subscription
+      (<a href="https://github.com/qoretechnologies/qore/issues/10301">qore#10301</a>)
+    - added an optional \c logger parameter to \c NatsClient::channelSubscribe() and
+      \c NatsClient::channelQueueSubscribe() in the \c NatsUtil module
       (<a href="https://github.com/qoretechnologies/qore/issues/10301">qore#10301</a>)
     - exposed \c max_message_size, \c max_pending_msgs (validated up to \c INT_MAX), and \c max_pending_bytes on
       the NATS connections and data providers, and kept \c NatsChannelSubscription, \c NatsChannelKVWatch, and

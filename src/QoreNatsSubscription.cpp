@@ -132,6 +132,7 @@ QoreHashNode* QoreNatsSubscription::nextMsg(int64 timeout_ms, ExceptionSink* xsi
             // Convert to hash before publishing msg to lastMsg so no concurrent reader can race with conversion
             QoreHashNode* h = nats_msg_to_hash(msg.get(), xsink);
             if (*xsink) {
+                setLastMsg(nullptr);
                 return nullptr;
             }
 
@@ -272,6 +273,15 @@ QoreListNode* QoreNatsSubscription::fetch(int batch, int64 timeout_ms, Exception
                 QoreHashNode* h = nats_msg_to_hash(msg.get(), xsink);
                 if (*xsink) {
                     natsMsgList_Destroy(&list);
+                    NatsMsgPtr old_msg;
+                    {
+                        AutoLocker al(state_lock);
+                        for (const auto& ov : batch_oversize) {
+                            deferred_oversize.push_back(ov);
+                        }
+                        old_msg = std::move(lastMsg);
+                    }
+                    old_msg.reset();
                     return nullptr;
                 }
                 batch_last = std::move(msg);
