@@ -59,7 +59,7 @@ auto result = channel_select(
 
     @since NatsUtil 1.0
 */
-public class NatsChannelKVWatch {
+public class NatsChannelKVWatch inherits Logger::LoggerWrapper {
     private {
         #! The underlying KV watcher
         NatsKeyValueWatcher watcher;
@@ -77,8 +77,10 @@ public class NatsChannelKVWatch {
     #! Creates a channel-based KV watcher
     /** @param watcher the underlying NatsKeyValueWatcher
         @param buffer_size the channel buffer size (default: 100)
+        @param logger optional logger for background loop errors and warnings
     */
-    constructor(NatsKeyValueWatcher watcher, int buffer_size = 100) {
+    constructor(NatsKeyValueWatcher watcher, int buffer_size = 100, *Logger::LoggerInterface logger)
+            : LoggerWrapper(logger) {
         self.watcher = watcher;
         self.chan = new Channel(buffer_size);
         background self.bgLoop();
@@ -178,7 +180,21 @@ public class NatsChannelKVWatch {
                     }
                 }
             } catch (hash<ExceptionInfo> ex) {
+                if (ex.err == "NATS-MESSAGE-TOO-LARGE") {
+                    @debug("NatsChannelKVWatch::bgLoop(): dropping oversized KV entry: %s: %s",
+                        ex.err, ex.desc);
+                    error("NatsChannelKVWatch::bgLoop(): dropping oversized KV entry: %s: %s",
+                        ex.err, ex.desc);
+                    continue;
+                }
                 if (ex.err == "NATS-KV-WATCH-ERROR") {
+                    if (ex.desc =~ /Slow Consumer/) {
+                        @debug("NatsChannelKVWatch::bgLoop(): slow consumer dropped entries: %s: %s",
+                            ex.err, ex.desc);
+                        warn("NatsChannelKVWatch::bgLoop(): slow consumer dropped entries: %s: %s",
+                            ex.err, ex.desc);
+                        continue;
+                    }
                     # Watcher has been stopped or is invalid
                     break;
                 }

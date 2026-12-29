@@ -11,6 +11,42 @@
           "source": "NATS Connection",
           "message": "NATS 接続"
         },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.desc": {
+          "source": "Maximum size in bytes of a single received message payload or Key-Value entry value; `0` (default) means no limit.\n\n**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before buffering it in the C client; this limit is enforced when messages or KV entries are delivered from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE` without copying the payload into Qore). Messages are settled only for JetStream subscriptions: on explicit-ack consumers, oversized messages are settled with `natsMsg_Term()` so the server does not redeliver them (on streams with work-queue or interest retention, terminating a message can remove it from the stream permanently); on `NATS_ACK_ALL` consumers, oversized messages are not terminated so earlier unacknowledged messages are not acknowledged implicitly; if consumer settings cannot be retrieved, oversized messages are not settled and will be redelivered until the consumer's delivery limit. Use `max_pending_bytes` and `max_pending_msgs` to bound `nats.c`'s per-subscription receive buffer.",
+          "message": "単一の受信メッセージペイロードまたは Key-Value エントリ値の最大サイズ（バイト単位）。`0`（デフォルト）は無制限を意味する。\n\n**注意:** `nats.c` は C クライアント内でバッファリングする前に単一の受信メッセージへワイヤレベルの上限を設ける機能を持たないため、この上限は `nats.c` からメッセージまたは KV エントリが渡される際に適用される（ペイロードを Qore にコピーせず `NATS-MESSAGE-TOO-LARGE` を送出）。メッセージの確定処理は JetStream サブスクリプションでのみ行われる。明示的確認応答（explicit-ack）コンシューマーではサイズ超過メッセージは `natsMsg_Term()` で終了処理されサーバーからの再配信を防ぐ（work-queue または interest 保持ポリシーのストリームではメッセージを終了するとストリームから完全に削除される場合がある）。`NATS_ACK_ALL` コンシューマーでは先行する未確認メッセージが暗黙的に確認応答されないようサイズ超過メッセージは終了されない。コンシューマー設定を取得できない場合も確定処理は行われず、コンシューマーの配信上限に達するまで再配信される。`nats.c` のサブスクリプションごとの受信バッファを制限するには `max_pending_bytes` と `max_pending_msgs` を使用すること。"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.display_name": {
+          "source": "Maximum message size",
+          "message": "最大メッセージサイズ"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.short_desc": {
+          "source": "Maximum size in bytes of a single received message payload",
+          "message": "単一の受信メッセージペイロードの最大サイズ（バイト単位）"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.desc": {
+          "source": "Maximum number of inbound bytes buffered per subscription by `nats.c` before slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`64 MiB`).",
+          "message": "スローコンシューマーによる破棄が始まる前に `nats.c` がサブスクリプションごとにバッファリングできる受信バイト数の上限。`0`（デフォルト）は `nats.c` のデフォルト値（`64 MiB`）を使用する。"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.display_name": {
+          "source": "Maximum pending bytes",
+          "message": "最大保留バイト数"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.short_desc": {
+          "source": "Maximum pending inbound bytes per subscription",
+          "message": "サブスクリプションごとの最大保留受信バイト数"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.desc": {
+          "source": "Maximum number of inbound messages buffered per subscription by `nats.c` before slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`65536`).",
+          "message": "スローコンシューマーによる破棄が始まる前に `nats.c` がサブスクリプションごとにバッファリングできる受信メッセージ数の上限。`0`（デフォルト）は `nats.c` のデフォルト値（`65536`）を使用する。"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.display_name": {
+          "source": "Maximum pending messages",
+          "message": "最大保留メッセージ数"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.short_desc": {
+          "source": "Maximum pending inbound messages per subscription",
+          "message": "サブスクリプションごとの最大保留受信メッセージ数"
+        },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.cGFzc3dvcmQ.desc": {
           "source": "Password for NATS username/password authentication.\n\nMust be used together with `username`.",
           "message": "NATS ユーザー名/パスワード認証用のパスワード。\n\n`username` と共に使用する必要があります。"

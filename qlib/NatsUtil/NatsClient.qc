@@ -117,23 +117,26 @@ public class NatsClient {
     #! Creates a channel-based subscription
     /** @param subject the subject to subscribe to
         @param buffer_size the channel buffer size
+        @param logger optional logger for the channel subscription
         @return a NatsChannelSubscription for iteration
     */
-    NatsChannelSubscription channelSubscribe(string subject, int buffer_size = 100) {
+    NatsChannelSubscription channelSubscribe(string subject, int buffer_size = 100,
+            *Logger::LoggerInterface logger) {
         NatsSubscription nsub = conn.subscribe(subject);
-        return new NatsChannelSubscription(nsub, buffer_size);
+        return new NatsChannelSubscription(nsub, buffer_size, logger);
     }
 
     #! Creates a channel-based queue subscription
     /** @param subject the subject to subscribe to
         @param queue the queue group name
         @param buffer_size the channel buffer size
+        @param logger optional logger for the channel subscription
         @return a NatsChannelSubscription for iteration
     */
     NatsChannelSubscription channelQueueSubscribe(string subject, string queue,
-            int buffer_size = 100) {
+            int buffer_size = 100, *Logger::LoggerInterface logger) {
         NatsSubscription nsub = conn.queueSubscribe(subject, queue);
-        return new NatsChannelSubscription(nsub, buffer_size);
+        return new NatsChannelSubscription(nsub, buffer_size, logger);
     }
 
     #! Creates a callback-based subscription

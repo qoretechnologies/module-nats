@@ -247,11 +247,28 @@ hashdecl Qore::Nats::NatsConnectionOptions {
     //! Size of the backing buffer used during reconnect (bytes)
     *int reconnect_buf_size;
 
-    //! Maximum number of pending messages per subscription
+    //! Maximum number of pending messages per subscription (0 = nats.c default; max 2147483647)
     *int max_pending_msgs;
 
-    //! Maximum number of pending bytes per subscription
+    //! Maximum number of pending bytes per subscription (0 = nats.c default)
     *int max_pending_bytes;
+
+    //! Maximum size in bytes of a single received message payload or KV entry value (0 or NOTHING = no limit)
+    /** Note: \c nats.c does not offer a wire-level limit on the size of a single incoming message before
+        buffering it in the C client; this limit is enforced when a message or KV entry is delivered from
+        \c nats.c (in subscriptions, request replies, JetStream message reads, and Key-Value store \c get(),
+        \c history(), and \c watch() reads), raising \c NATS-MESSAGE-TOO-LARGE without copying the payload into
+        %Qore. Messages are settled only for JetStream subscriptions: on consumers with explicit acknowledgement
+        (\c NATS_ACK_EXPLICIT), oversized messages are settled with \c natsMsg_Term() so the server does not
+        redeliver them (note that on streams with work-queue or interest retention, terminating a message can remove
+        it from the stream permanently); on consumers with \c NATS_ACK_ALL, oversized messages are not terminated so
+        earlier unacknowledged messages are not acknowledged implicitly (the next acknowledgement of a later message
+        covers them). If consumer settings cannot be retrieved when the subscription is created, oversized messages
+        are not settled and will be redelivered until the consumer's delivery limit. Use \c max_pending_bytes and
+        \c max_pending_msgs to bound \c nats.c's per-subscription receive buffer; outgoing message size is bounded by
+        the server's \c max_payload limit.
+    */
+    *int max_message_size;
 
     //! If True, pending requests will fail immediately on disconnect
     *bool fail_requests_on_disconnect;

@@ -208,6 +208,8 @@ private:
     bool has_userinfo = false;
     //! true if the module required TLS (the tls option, or a TLS URL); the server URLs then have the tls scheme
     bool module_tls = false;
+    //! maximum size in bytes of a single received message payload (0 = no limit)
+    int64 max_message_size = 0;
 
     //! The replies to the requests of the connection, shared with the callback of the reply subscription
     struct ReplyMux {

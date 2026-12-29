@@ -86,6 +86,37 @@ public class NatsJetStreamDataProvider inherits AbstractDataProvider {
                     "Must be used together with `username`.",
                 "sensitive": True,
             },
+            "max_message_size": <DataProviderOptionInfo>{
+                "display_name": "Maximum message size",
+                "short_desc": "Maximum size in bytes of a single received message payload",
+                "type": AbstractDataProviderTypeMap."int",
+                "desc": "Maximum size in bytes of a single received message payload or Key-Value entry value; `0` "
+                    "(default) means no limit.\n\n"
+                    "**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before "
+                    "buffering it in the C client; this limit is enforced when messages or KV entries are delivered "
+                    "from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE`). Messages are settled only for JetStream "
+                    "subscriptions with explicit acknowledgement (on work-queue or interest-retention streams, "
+                    "terminating a message can remove it from the stream permanently); on `NATS_ACK_ALL` consumers "
+                    "or if consumer settings cannot be retrieved, oversized messages are not settled and will be "
+                    "redelivered until the consumer's delivery limit.",
+                "default_value": 0,
+            },
+            "max_pending_msgs": <DataProviderOptionInfo>{
+                "display_name": "Maximum pending messages",
+                "short_desc": "Maximum pending inbound messages per subscription",
+                "type": AbstractDataProviderTypeMap."int",
+                "desc": "Maximum number of inbound messages buffered per subscription by `nats.c`; `0` (default) "
+                    "uses `nats.c`'s default (`65536`).",
+                "default_value": 0,
+            },
+            "max_pending_bytes": <DataProviderOptionInfo>{
+                "display_name": "Maximum pending bytes",
+                "short_desc": "Maximum pending inbound bytes per subscription",
+                "type": AbstractDataProviderTypeMap."int",
+                "desc": "Maximum number of inbound bytes buffered per subscription by `nats.c`; `0` (default) "
+                    "uses `nats.c`'s default (`64 MiB`).",
+                "default_value": 0,
+            },
             "ssl_ca_file": <DataProviderOptionInfo>{
                 "display_name": "SSL CA file",
                 "short_desc": "The CA certificates that verify the server",

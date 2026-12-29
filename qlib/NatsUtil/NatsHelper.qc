@@ -167,6 +167,13 @@ public class NatsHelper {
         - \c token: the authentication token
         - \c username: the user name for authentication
         - \c password: the password for authentication
+        - \c max_message_size: maximum size in bytes of a single received message payload (\c 0, the default, means
+          no limit); note that \c nats.c does not offer a wire-level limit on a single incoming message before
+          buffering it in the C client, so this limit is enforced when messages are delivered from \c nats.c
+        - \c max_pending_msgs: maximum number of pending inbound messages buffered per subscription by \c nats.c
+          (\c 0, the default, uses the \c nats.c default of 65536)
+        - \c max_pending_bytes: maximum number of pending inbound bytes buffered per subscription by \c nats.c
+          (\c 0, the default, uses the \c nats.c default of 64 MiB)
         - \c ssl_ca_file: the path to a file with the CA certificates in PEM format that verify the server's
           certificate
         - \c ssl_cert_path: the path to the X.509 client certificate file in PEM format for mutual TLS; requires
@@ -204,6 +211,26 @@ public class NatsHelper {
         }
         if (opts.password) {
             rv.password = opts.password;
+        }
+        foreach string limit_opt in (("max_message_size", "max_pending_msgs", "max_pending_bytes")) {
+            if (exists opts{limit_opt}) {
+                if (opts{limit_opt}.typeCode() != NT_INT) {
+                    throw "NATS-OPTION-ERROR", sprintf("the %y option must be an integer; got type %y",
+                        limit_opt, opts{limit_opt}.type());
+                }
+                int val = opts{limit_opt};
+                if (val < 0) {
+                    throw "NATS-OPTION-ERROR", sprintf("the %y option must not be negative; got %d",
+                        limit_opt, val);
+                }
+                if (limit_opt == "max_pending_msgs" && val > 0x7fffffff) {
+                    throw "NATS-OPTION-ERROR", sprintf("the %y option must not exceed 2147483647; got %d",
+                        limit_opt, val);
+                }
+                if (val > 0) {
+                    rv{limit_opt} = val;
+                }
+            }
         }
 
         if (!tls) {

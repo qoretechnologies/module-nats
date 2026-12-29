@@ -11,6 +11,42 @@
           "source": "NATS Connection",
           "message": "Connexion NATS"
         },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.desc": {
+          "source": "Maximum size in bytes of a single received message payload or Key-Value entry value; `0` (default) means no limit.\n\n**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before buffering it in the C client; this limit is enforced when messages or KV entries are delivered from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE` without copying the payload into Qore). Messages are settled only for JetStream subscriptions: on explicit-ack consumers, oversized messages are settled with `natsMsg_Term()` so the server does not redeliver them (on streams with work-queue or interest retention, terminating a message can remove it from the stream permanently); on `NATS_ACK_ALL` consumers, oversized messages are not terminated so earlier unacknowledged messages are not acknowledged implicitly; if consumer settings cannot be retrieved, oversized messages are not settled and will be redelivered until the consumer's delivery limit. Use `max_pending_bytes` and `max_pending_msgs` to bound `nats.c`'s per-subscription receive buffer.",
+          "message": "Taille maximale en octets de la charge utile d'un seul message reçu ou d'une valeur d'entrée Key-Value ; `0` (par défaut) signifie aucune limite.\n\n**Remarque :** `nats.c` n'offre pas de limite au niveau du protocole réseau pour un message entrant individuel avant sa mise en mémoire tampon dans le client C ; cette limite est appliquée lorsque les messages ou les entrées KV sont livrés par `nats.c` (en levant `NATS-MESSAGE-TOO-LARGE` sans copier la charge utile dans Qore). Les messages ne sont réglés que pour les abonnements JetStream : sur les consommateurs à acquittement explicite, les messages trop volumineux sont réglés avec `natsMsg_Term()` afin que le serveur ne les relivre pas (sur les flux avec rétention work-queue ou interest, terminer un message peut le supprimer définitivement du flux) ; sur les consommateurs `NATS_ACK_ALL`, les messages trop volumineux ne sont pas terminés afin de ne pas acquitter implicitement les messages précédents non acquittés ; si les paramètres du consommateur ne peuvent pas être récupérés, les messages trop volumineux ne sont pas réglés et seront relivrés jusqu'à la limite de livraison du consommateur. Utilisez `max_pending_bytes` et `max_pending_msgs` pour borner la mémoire tampon de réception par abonnement de `nats.c`."
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.display_name": {
+          "source": "Maximum message size",
+          "message": "Taille maximale de message"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.short_desc": {
+          "source": "Maximum size in bytes of a single received message payload",
+          "message": "Taille maximale en octets de la charge utile d'un seul message reçu"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.desc": {
+          "source": "Maximum number of inbound bytes buffered per subscription by `nats.c` before slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`64 MiB`).",
+          "message": "Nombre maximal d'octets entrants mis en mémoire tampon par abonnement par `nats.c` avant le début des rejets pour consommateur lent ; `0` (par défaut) utilise la valeur par défaut de `nats.c` (`64 MiB`)."
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.display_name": {
+          "source": "Maximum pending bytes",
+          "message": "Octets en attente maximaux"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.short_desc": {
+          "source": "Maximum pending inbound bytes per subscription",
+          "message": "Nombre maximal d'octets entrants en attente par abonnement"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.desc": {
+          "source": "Maximum number of inbound messages buffered per subscription by `nats.c` before slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`65536`).",
+          "message": "Nombre maximal de messages entrants mis en mémoire tampon par abonnement par `nats.c` avant le début des rejets pour consommateur lent ; `0` (par défaut) utilise la valeur par défaut de `nats.c` (`65536`)."
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.display_name": {
+          "source": "Maximum pending messages",
+          "message": "Messages en attente maximaux"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.short_desc": {
+          "source": "Maximum pending inbound messages per subscription",
+          "message": "Nombre maximal de messages entrants en attente par abonnement"
+        },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.cGFzc3dvcmQ.desc": {
           "source": "Password for NATS username/password authentication.\n\nMust be used together with `username`.",
           "message": "Mot de passe pour l'authentification par nom d'utilisateur/mot de passe NATS.\n\nDoit être utilisé conjointement avec `username`."

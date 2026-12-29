@@ -26,7 +26,8 @@
 
 #include "QoreNatsKVWatcher.h"
 
-QoreNatsKVWatcher::QoreNatsKVWatcher(kvWatcher* w) : watcher(w) {
+QoreNatsKVWatcher::QoreNatsKVWatcher(kvWatcher* w, int64 max_message_size)
+        : watcher(w), max_message_size(max_message_size) {
 }
 
 QoreNatsKVWatcher::~QoreNatsKVWatcher() {
@@ -63,6 +64,16 @@ QoreHashNode* QoreNatsKVWatcher::next(int64 timeout_ms, ExceptionSink* xsink) {
         kvEntry* entry = nullptr;
         natsStatus s = kvWatcher_Next(&entry, watcher, effective);
         if (s == NATS_OK && entry) {
+            if (max_message_size > 0) {
+                int val_len = kvEntry_ValueLen(entry);
+                if (val_len > max_message_size) {
+                    kvEntry_Destroy(entry);
+                    xsink->raiseException("NATS-MESSAGE-TOO-LARGE",
+                        "received NATS KV entry value of %d bytes exceeds maximum allowed size of " QLLD " bytes",
+                        val_len, max_message_size);
+                    return nullptr;
+                }
+            }
             QoreHashNode* rv = nats_kv_entry_to_hash(entry, xsink);
             kvEntry_Destroy(entry);
             return rv;

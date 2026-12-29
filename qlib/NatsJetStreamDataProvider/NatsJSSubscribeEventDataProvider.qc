@@ -149,7 +149,7 @@ public class NatsJSSubscribeEventDataProvider inherits AbstractDataProvider, Del
         # Create subscription synchronously so it's active before this method returns
         string subject = observer_request.subject ?? ">";
         NatsSubscription nsub = js.subscribe(subject);
-        csub = new NatsChannelSubscription(nsub);
+        csub = new NatsChannelSubscription(nsub, 100, logger);
         background subscribeLoop();
     }
 
