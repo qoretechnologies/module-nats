@@ -11,6 +11,42 @@
           "source": "NATS Connection",
           "message": "Spojenie NATS"
         },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.desc": {
+          "source": "Maximum size in bytes of a single received message payload or Key-Value entry value; `0` (default) means no limit.\n\n**Note:** `nats.c` does not offer a wire-level limit on a single incoming message before buffering it in the C client; this limit is enforced when messages or KV entries are delivered from `nats.c` (raising `NATS-MESSAGE-TOO-LARGE` without copying the payload into Qore). Messages are settled only for JetStream subscriptions: on explicit-ack consumers, oversized messages are settled with `natsMsg_Term()` so the server does not redeliver them (on streams with work-queue or interest retention, terminating a message can remove it from the stream permanently); on `NATS_ACK_ALL` consumers, oversized messages are not terminated so earlier unacknowledged messages are not acknowledged implicitly; if consumer settings cannot be retrieved, oversized messages are not settled and will be redelivered until the consumer's delivery limit. Use `max_pending_bytes` and `max_pending_msgs` to bound `nats.c`'s per-subscription receive buffer.",
+          "message": "Maximálna veľkosť dátovej časti jednej prijatej správy alebo hodnoty záznamu Key-Value v bajtoch; `0` (predvolené) znamená bez obmedzenia.\n\n**Poznámka:** Knižnica `nats.c` neponúka limit na úrovni sieťového protokolu pre jednotlivú prichádzajúcu správu pred jej uložením do vyrovnávacej pamäte klienta v jazyku C; tento limit sa uplatňuje pri doručení správ alebo záznamov KV z `nats.c` (vyvolaním `NATS-MESSAGE-TOO-LARGE` bez kopírovania dátovej časti do Qore). Správy sa vysporiadajú iba pre odbery JetStream: pri konzumentoch s explicitným potvrdzovaním sa nadmerné správy ukončia pomocou `natsMsg_Term()`, aby ich server znova nedoručoval (pri prúdoch s uchovávaním typu work-queue alebo interest môže ukončenie správu z prúdu natrvalo odstrániť); pri konzumentoch s `NATS_ACK_ALL` sa nadmerné správy neukončujú, aby sa predchádzajúce nepotvrdené správy nepotvrdili implicitne; ak nie je možné získať nastavenia konzumenta, nadmerné správy sa nevysporiadajú a budú sa opakovane doručovať až do limitu doručenia konzumenta. Na obmedzenie prijímacej vyrovnávacej pamäte pre jeden odber v `nats.c` použite `max_pending_bytes` a `max_pending_msgs`."
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.display_name": {
+          "source": "Maximum message size",
+          "message": "Maximálna veľkosť správy"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X21lc3NhZ2Vfc2l6ZQ.short_desc": {
+          "source": "Maximum size in bytes of a single received message payload",
+          "message": "Maximálna veľkosť dátovej časti jednej prijatej správy v bajtoch"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.desc": {
+          "source": "Maximum number of inbound bytes buffered per subscription by `nats.c` before slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`64 MiB`).",
+          "message": "Maximálny počet prichádzajúcich bajtov uložených vo vyrovnávacej pamäti pre jeden odber knižnicou `nats.c` pred začatím zahadzovania pre pomalého konzumenta; `0` (predvolené) použije predvolenú hodnotu `nats.c` (`64 MiB`)."
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.display_name": {
+          "source": "Maximum pending bytes",
+          "message": "Maximum čakajúcich bajtov"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfYnl0ZXM.short_desc": {
+          "source": "Maximum pending inbound bytes per subscription",
+          "message": "Maximálny počet čakajúcich prichádzajúcich bajtov na odber"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.desc": {
+          "source": "Maximum number of inbound messages buffered per subscription by `nats.c` before slow-consumer drops begin; `0` (default) uses `nats.c`'s default (`65536`).",
+          "message": "Maximálny počet prichádzajúcich správ uložených vo vyrovnávacej pamäti pre jeden odber knižnicou `nats.c` pred začatím zahadzovania pre pomalého konzumenta; `0` (predvolené) použije predvolenú hodnotu `nats.c` (`65536`)."
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.display_name": {
+          "source": "Maximum pending messages",
+          "message": "Maximum čakajúcich správ"
+        },
+        "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.bWF4X3BlbmRpbmdfbXNncw.short_desc": {
+          "source": "Maximum pending inbound messages per subscription",
+          "message": "Maximálny počet čakajúcich prichádzajúcich správ na odber"
+        },
         "connection.TmF0c0RhdGFQcm92aWRlcg.scheme.TmF0c0Nvbm5lY3Rpb25Qcm92aWRlcg.option.cGFzc3dvcmQ.desc": {
           "source": "Password for NATS username/password authentication.\n\nMust be used together with `username`.",
           "message": "Heslo pre autentifikáciu užívateľským menom/heslom v NATS.\n\nMusí byť použité spolu s `username`."
