@@ -189,7 +189,12 @@ void nats_run_deferred_releases() {
         std::unique_ptr<NatsDeferredRelease> entry(first);
         first = first->next;
         if (entry->pid == pid) {
-            entry->release(entry->arg);
+            try {
+                entry->release(entry->arg);
+            } catch (std::bad_alloc&) {
+                // the release could not allocate what it needs (ex: the context of the data's Program): what it did
+                // not release of this entry is left as it is, and the next entries are released
+            }
         } else {
             // the parent's data, which the parent releases: in this process the memory is left as it is
             entry.release();

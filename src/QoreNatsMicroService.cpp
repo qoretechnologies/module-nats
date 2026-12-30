@@ -404,7 +404,8 @@ void QoreNatsMicroService::serviceDone(microService* m) {
         microError_Ignore(microService_Destroy(release));
     }
     releaseHandlers(handlers);
-    // the handlers are released: a close of the connection that waits for the service can return
+    // the handlers are released (or, on a thread of the C client that Qore refused to register, queued for a Qore
+    // thread; see releaseHandlers()): a close of the connection that waits for the service can return
     if (tracker) {
         tracker->serviceDone();
     }
