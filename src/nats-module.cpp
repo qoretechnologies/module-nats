@@ -34,6 +34,10 @@
 #include "QC_NatsMicroGroup.h"
 #include "QoreNatsMicroService.h"
 
+#include <atomic>
+#include <memory>
+#include <new>
+
 #ifdef DEBUG
 #include <pthread.h>
 
@@ -129,6 +133,68 @@ void nats_library_used() {
 #ifdef _QORE_HAS_FORK_CHILD_QUICK_EXIT
     nats_library_opened.store(true, std::memory_order_relaxed);
 #endif
+}
+
+namespace {
+//! A release that a thread of the C client could not do itself (see nats_defer_release())
+struct NatsDeferredRelease {
+    void (*release)(void*);
+    void* arg;
+    //! the process that queued it: a child process created with fork() leaves the releases of its parent as they
+    //! are, as it does with the parent's connections (see NatsCreatorProcess)
+    pid_t pid = getpid();
+    NatsDeferredRelease* next = nullptr;
+};
+
+//! The releases that are queued, the last one first; a list without a lock, so that a thread of the C client that
+//! queues one while the process ends or forks waits for nothing, and with no destructor, so that one that queues one
+//! while the static destructors run finds the list
+std::atomic<NatsDeferredRelease*> nats_deferred_releases{nullptr};
+}
+
+#ifdef DEBUG
+static void nats_debug_note_deferred() noexcept;
+#endif
+
+void nats_defer_release(void (*release)(void*), void* arg) noexcept {
+    NatsDeferredRelease* entry = new (std::nothrow) NatsDeferredRelease{release, arg};
+    if (!entry) {
+        // the data are left as they are: no thread that can release them can be told
+        return;
+    }
+    entry->next = nats_deferred_releases.load(std::memory_order_relaxed);
+    while (!nats_deferred_releases.compare_exchange_weak(entry->next, entry, std::memory_order_release,
+            std::memory_order_relaxed)) {
+    }
+#ifdef DEBUG
+    nats_debug_note_deferred();
+#endif
+}
+
+void nats_run_deferred_releases() {
+    NatsDeferredRelease* list = nats_deferred_releases.exchange(nullptr, std::memory_order_acquire);
+    if (!list) {
+        return;
+    }
+    // in the order in which they were queued
+    NatsDeferredRelease* first = nullptr;
+    while (list) {
+        NatsDeferredRelease* next = list->next;
+        list->next = first;
+        first = list;
+        list = next;
+    }
+    pid_t pid = getpid();
+    while (first) {
+        std::unique_ptr<NatsDeferredRelease> entry(first);
+        first = first->next;
+        if (entry->pid == pid) {
+            entry->release(entry->arg);
+        } else {
+            // the parent's data, which the parent releases: in this process the memory is left as it is
+            entry.release();
+        }
+    }
 }
 
 #ifdef DEBUG
@@ -419,6 +485,116 @@ static QoreValue f_dbg_micro_close_wait_hook(const QoreListNode* args, RuntimeCo
     NatsMicroServiceTracker::setDebugWaitHook(code ? code->refRefSelf() : nullptr, xsink);
     return QoreValue();
 }
+
+std::atomic<bool> nats_debug_refuse_registration{false};
+
+namespace {
+//! Debug-only state of the deferred releases and of the closed callback hook; see dbg_hold_closed_callback()
+struct DebugReleaseHook {
+    std::mutex m;
+    std::condition_variable cond;
+    //! the releases queued by nats_defer_release() in the process
+    int deferred = 0;
+    //! the closed callback waits for the end of the process
+    bool hold = false;
+    //! the end of the process has begun: a held closed callback goes on
+    bool go = false;
+    //! the closed callbacks that started and that ended
+    int begun = 0;
+    int ended = 0;
+};
+
+// never destroyed: a thread of the C client can use it while the process ends
+DebugReleaseHook& debug_release_hook = *new DebugReleaseHook;
+
+// the process-end callback of dbg_hold_closed_callback(): lets the held closed callback go on, waits for it to end,
+// and reports the result on stderr, as no Qore code can run here
+void debug_closed_callback_process_end(qore_process_end_e reason, void*) {
+    std::unique_lock<std::mutex> lock(debug_release_hook.m);
+    debug_release_hook.go = true;
+    debug_release_hook.cond.notify_all();
+    // less than the 10 seconds that Qore waits for the callbacks of another thread
+    bool ended = debug_release_hook.cond.wait_for(lock, std::chrono::seconds(8),
+        [] { return debug_release_hook.ended >= debug_release_hook.begun && debug_release_hook.begun; });
+    fprintf(stderr, "nats debug: process end (%s): closed callback %s, deferred releases: %d\n",
+        reason == QPE_EXIT ? "exit" : (reason == QPE_QUICK_EXIT ? "quick exit" : "cleanup"),
+        ended ? "ended" : "not ended", debug_release_hook.deferred);
+}
+}
+
+static void nats_debug_note_deferred() noexcept {
+    std::lock_guard<std::mutex> lock(debug_release_hook.m);
+    ++debug_release_hook.deferred;
+    debug_release_hook.cond.notify_all();
+}
+
+void nats_debug_closed_callback_begin() {
+    std::unique_lock<std::mutex> lock(debug_release_hook.m);
+    ++debug_release_hook.begun;
+    debug_release_hook.cond.notify_all();
+    if (debug_release_hook.hold) {
+        // only a guard against a hang of a test, never an expected time
+        debug_release_hook.cond.wait_for(lock, debug_hook_timeout, [] { return debug_release_hook.go; });
+    }
+}
+
+void nats_debug_closed_callback_end() {
+    std::lock_guard<std::mutex> lock(debug_release_hook.m);
+    ++debug_release_hook.ended;
+    debug_release_hook.cond.notify_all();
+}
+
+//! Debug-only: makes the registration of the threads of the C client fail, as Qore refuses it while exit() ends the
+//! process; see NatsThreadRegistration
+static QoreValue f_dbg_refuse_thread_registration(const QoreListNode* args, RuntimeConfig& rc,
+        ExceptionSink* xsink) {
+    nats_debug_refuse_registration.store(get_param_value(args, 0).getAsBool(), std::memory_order_relaxed);
+    return QoreValue();
+}
+
+//! Debug-only: waits until the releases that threads of the C client queued in the process are at least \a count
+/** @return the number queued in the process; less than \a count if the wait timed out
+*/
+static QoreValue f_dbg_wait_deferred_releases(const QoreListNode* args, RuntimeConfig& rc, ExceptionSink* xsink) {
+    int count = (int)get_param_value(args, 0).getAsBigInt();
+    int64 timeout_ms = get_param_value(args, 1).getAsBigInt();
+    std::unique_lock<std::mutex> lock(debug_release_hook.m);
+    debug_release_hook.cond.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+        [count] { return debug_release_hook.deferred >= count; });
+    return debug_release_hook.deferred;
+}
+
+//! Debug-only: holds the closed callbacks of connections until the process ends or dbg_release_closed_callback()
+/** @param until_exit if \c True (the default), a process-end callback lets them go on when the process ends (exit()
+    or the end of the script), waits for them and reports on stderr whether they ended and how many releases were
+    queued; if \c False, they go on when dbg_release_closed_callback() is called
+*/
+static QoreValue f_dbg_hold_closed_callback(const QoreListNode* args, RuntimeConfig& rc, ExceptionSink* xsink) {
+    QoreValue v = get_param_value(args, 0);
+    bool until_exit = v.isNothing() ? true : v.getAsBool();
+    {
+        std::lock_guard<std::mutex> lock(debug_release_hook.m);
+        if (debug_release_hook.hold) {
+            xsink->raiseException("NATS-DEBUG-ERROR", "the closed callbacks are held already");
+            return QoreValue();
+        }
+        debug_release_hook.hold = true;
+        debug_release_hook.go = false;
+    }
+    if (until_exit && qore_register_process_end_callback(debug_closed_callback_process_end, nullptr) < 0) {
+        xsink->raiseException("NATS-DEBUG-ERROR", "the process-end callback cannot be registered");
+    }
+    return QoreValue();
+}
+
+//! Debug-only: lets the closed callbacks that dbg_hold_closed_callback() holds go on, and holds no more
+static QoreValue f_dbg_release_closed_callback(const QoreListNode* args, RuntimeConfig& rc, ExceptionSink* xsink) {
+    std::lock_guard<std::mutex> lock(debug_release_hook.m);
+    debug_release_hook.hold = false;
+    debug_release_hook.go = true;
+    debug_release_hook.cond.notify_all();
+    return QoreValue();
+}
 #endif
 
 static void nats_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
@@ -501,6 +677,15 @@ static void nats_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
         QCF_NO_FLAGS, QDOM_THREAD_CONTROL, autoTypeInfo, 0);
     NatsNs.addBuiltinVariant("dbg_micro_close_after_create", f_dbg_micro_close_after_create, QCF_NO_FLAGS,
         QDOM_THREAD_CONTROL, autoTypeInfo, 1, boolTypeInfo, QORE_PARAM_NO_ARG, "enable");
+    NatsNs.addBuiltinVariant("dbg_refuse_thread_registration", f_dbg_refuse_thread_registration, QCF_NO_FLAGS,
+        QDOM_THREAD_CONTROL, autoTypeInfo, 1, boolTypeInfo, QORE_PARAM_NO_ARG, "refuse");
+    NatsNs.addBuiltinVariant("dbg_wait_deferred_releases", f_dbg_wait_deferred_releases, QCF_NO_FLAGS,
+        QDOM_THREAD_CONTROL, bigIntTypeInfo, 2, bigIntTypeInfo, QORE_PARAM_NO_ARG, "count", bigIntTypeInfo,
+        QORE_PARAM_NO_ARG, "timeout_ms");
+    NatsNs.addBuiltinVariant("dbg_hold_closed_callback", f_dbg_hold_closed_callback, QCF_NO_FLAGS,
+        QDOM_THREAD_CONTROL, autoTypeInfo, 1, softBoolOrNothingTypeInfo, QORE_PARAM_NO_ARG, "until_exit");
+    NatsNs.addBuiltinVariant("dbg_release_closed_callback", f_dbg_release_closed_callback, QCF_NO_FLAGS,
+        QDOM_THREAD_CONTROL, autoTypeInfo, 0);
     NatsNs.addBuiltinVariant("dbg_micro_close_wait_hook", f_dbg_micro_close_wait_hook, QCF_NO_FLAGS,
         QDOM_THREAD_CONTROL, autoTypeInfo, 1, codeOrNothingTypeInfo, QORE_PARAM_NO_ARG, "code");
 #endif
@@ -523,6 +708,9 @@ static void nats_module_delete() {
     }
     // nats.c library cleanup; wait for async operations to finish
     natsStatus close_status = nats_CloseAndWait(5000);
+    // what threads of the C client could not release, as Qore refused to register them, is released here, on the
+    // thread that deletes the module
+    nats_run_deferred_releases();
 #ifdef DEBUG
     if (debug_late_free.armed) {
         // see f_dbg_gc_free_after_collector_exit(); the object is freed, if at all, by the thread that gives it to

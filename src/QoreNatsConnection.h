@@ -64,7 +64,13 @@ struct NatsCallbackContext {
     }
 
     //! Removes a reference; the last one releases the closures and deletes the context, on any thread
+    /** On a thread of the C client that Qore refuses to register (see NatsThreadRegistration), the last reference is
+        released later on a Qore thread (nats_defer_release())
+    */
     DLLLOCAL void release();
+
+    //! Releases the closures and deletes the context; on a Qore thread
+    DLLLOCAL void destroy();
 
     DLLLOCAL void cleanup(ExceptionSink* xsink) {
         if (on_disconnect) { on_disconnect->deref(xsink); on_disconnect = nullptr; }

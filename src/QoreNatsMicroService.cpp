@@ -29,6 +29,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 
@@ -167,7 +169,11 @@ microError* QoreNatsMicroService::requestHandler(microRequest* req) {
 
     // the handler cannot wait for the done handler of its own service, which runs when it returns
     ServiceCallbackScope scope;
-    QoreForeignThreadHelper fth;
+    NatsThreadRegistration reg;
+    if (!reg) {
+        // the process ends (exit() has begun) or no thread number is free: the handler cannot run
+        return micro_Errorf("the request cannot be handled now");
+    }
     // the request is handled, and anything the handler leaves behind is released, under the sandbox of the code
     // that added the endpoint
     QoreSandboxCaptureHelper sch(ctx->sandbox);
@@ -411,7 +417,22 @@ void QoreNatsMicroService::releaseHandlers(std::vector<MicroEndpointCallbackCont
     // the done handler runs on a cnats thread or a Qore thread; code that a handler's release runs cannot wait for
     // the done handlers of services (see inServiceCallback())
     ServiceCallbackScope scope;
-    QoreForeignThreadHelper fth;
+    NatsThreadRegistration reg;
+    if (!reg) {
+        // the process ends (exit() has begun) or no thread number is free: the handlers are released by a Qore
+        // thread later; if the list cannot be allocated, they are left as they are
+        auto* rest = new (std::nothrow) std::vector<MicroEndpointCallbackContext*>;
+        if (rest) {
+            rest->swap(handlers);
+            nats_defer_release([] (void* arg) {
+                std::unique_ptr<std::vector<MicroEndpointCallbackContext*>> v(
+                    static_cast<std::vector<MicroEndpointCallbackContext*>*>(arg));
+                releaseHandlers(*v);
+            }, rest);
+        }
+        handlers.clear();
+        return;
+    }
     ExceptionSink xsink;
     for (MicroEndpointCallbackContext* ctx : handlers) {
         {
