@@ -225,11 +225,11 @@ NatsSubscription JetStreamContext::subscribe(string subject) [flags=NAMED_ARGS] 
 
     @par Example:
     @code{.py}
-NatsSubscription sub = js.pullSubscribe("orders.>", "order-processor");
-*hash<NatsMsgInfo> msg = sub.nextMsg(5s);
+NatsSubscription subscription = js.pullSubscribe("orders.>", "order-processor");
+*hash<NatsMsgInfo> msg = subscription.nextMsg(5s);
 if (msg) {
     # process message
-    sub.ack();
+    subscription.ack();
 }
     @endcode
 
