@@ -66,11 +66,11 @@ hash<NatsPubAck> ack = js.publish("orders.new", binary("order-123"));
 printf("Published to stream %s, seq %d\n", ack.stream, ack.sequence);
 
 # Push subscribe
-NatsSubscription sub = js.subscribe("orders.>");
-*hash<NatsMsgInfo> msg = sub.nextMsg(5s);
+NatsSubscription subscription = js.subscribe("orders.>");
+*hash<NatsMsgInfo> msg = subscription.nextMsg(5s);
 if (msg) {
     printf("Received: %s\n", msg.data.toString());
-    sub.ack();
+    subscription.ack();
 }
 
 # Pull subscribe (durable consumer)

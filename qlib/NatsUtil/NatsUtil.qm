@@ -104,10 +104,10 @@ foreach hash<NatsMsgInfo> msg in (nsub.iterator()) {
 NatsChannelSubscription sub1 = client.channelSubscribe("orders.>", 100);
 NatsChannelSubscription sub2 = client.channelSubscribe("events.>", 100);
 
-auto result = channel_select(
-    {"type": "recv", "channel": sub1.channel()},
-    {"type": "recv", "channel": sub2.channel()},
-);
+auto result = channel_select((
+    {"op": "recv", "channel": sub1.channel()},
+    {"op": "recv", "channel": sub2.channel()},
+));
     @endcode
 
     @section natsutilflight NatsClient

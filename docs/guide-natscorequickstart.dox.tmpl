@@ -15,18 +15,18 @@
 NatsClient client("nats://localhost:4222");
 
 # Subscribe using channel-based async subscription
-NatsChannelSubscription sub = client.channelSubscribe("events.>");
+NatsChannelSubscription subscription = client.channelSubscribe("events.>");
 
 # Publish a message
 client.publishString("events.log", "Hello NATS!");
 
 # Receive the message
-*hash<NatsMsgInfo> msg = sub.recv(5s);
+*hash<NatsMsgInfo> msg = subscription.recv(5s);
 if (msg) {
     printf("Received on %s: %s\n", msg.subject, msg.data.toString());
 }
 
-sub.close();
+subscription.close();
 client.close();
     @endcode
 
@@ -41,9 +41,9 @@ client.close();
 NatsClient client("nats://localhost:4222");
 
 # Set up a responder in the background
-NatsChannelSubscription sub = client.channelSubscribe("service.echo");
+NatsChannelSubscription subscription = client.channelSubscribe("service.echo");
 background sub () {
-    foreach hash<NatsMsgInfo> msg in (sub) {
+    foreach hash<NatsMsgInfo> msg in (subscription) {
         if (msg.reply) {
             client.publishString(msg.reply, "Echo: " + msg.data.toString());
         }
@@ -54,7 +54,7 @@ background sub () {
 string reply = client.requestString("service.echo", "Hello!", 5s);
 printf("Reply: %s\n", reply);
 
-sub.close();
+subscription.close();
 client.close();
     @endcode
 
@@ -102,14 +102,14 @@ NatsChannelSubscription sub2 = client.channelSubscribe("events.>");
 NatsClient client("nats://localhost:4222");
 
 # Subscribe with a callback — messages are delivered in a background thread
-NatsChannelSubscription sub = client.subscribe("events.>", sub (hash<NatsMsgInfo> msg) {
+NatsChannelSubscription subscription = client.subscribe("events.>", sub (hash<NatsMsgInfo> msg) {
     printf("Got %s: %s\n", msg.subject, msg.data.toString());
 });
 
 # Do other work while messages are processed in the background
 sleep(10s);
 
-sub.close();
+subscription.close();
 client.close();
     @endcode
 
@@ -175,16 +175,16 @@ try {
     @code{.py}
 # Low-level: binary publish + sync poll
 NatsConnection conn("nats://localhost:4222");
+NatsSubscription subscription = conn.subscribe("events.>");
 conn.publish("events.log", binary("hello"));
-NatsSubscription sub = conn.subscribe("events.>");
-*hash<NatsMsgInfo> msg = sub.nextMsg(5s);
-sub.unsubscribe();
+*hash<NatsMsgInfo> received = subscription.nextMsg(5s);
+subscription.unsubscribe();
 conn.close();
 
 # High-level: string publish + async channel subscription
 NatsClient client("nats://localhost:4222");
-client.publishString("events.log", "hello");
 NatsChannelSubscription csub = client.channelSubscribe("events.>");
+client.publishString("events.log", "hello");
 foreach hash<NatsMsgInfo> msg in (csub) {
     process(msg);
 }
