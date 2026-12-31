@@ -110,9 +110,20 @@ public class NatsSubscribeEventDataProvider inherits AbstractDataProvider, Delay
             }
             started = True;
         }
+        # Keep concurrent starts out until any partial subscription has been released.
+        on_error {
+            AutoLock al(m);
+            started = False;
+        }
         # Create subscription synchronously so it's active before this method returns
         string subject = observer_request.subject ?? ">";
         csub = client.channelSubscribe(subject, 100, logger);
+        on_error {
+            try { csub.close(); } catch () {
+                # Preserve the startup error.
+            }
+            remove csub;
+        }
         # Flush to ensure SUBSCRIBE reaches the server before this method returns
         client.flush();
         background subscribeLoop();

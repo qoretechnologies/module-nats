@@ -146,10 +146,28 @@ public class NatsJSSubscribeEventDataProvider inherits AbstractDataProvider, Del
             }
             started = True;
         }
+        # Keep concurrent starts out until any partial subscription has been released.
+        on_error {
+            AutoLock al(m);
+            started = False;
+        }
         # Create subscription synchronously so it's active before this method returns
         string subject = observer_request.subject ?? ">";
         NatsSubscription nsub = js.subscribe(subject);
-        csub = new NatsChannelSubscription(nsub, 100, logger);
+        {
+            on_error {
+                try { nsub.unsubscribe(); } catch () {
+                    # Preserve the channel construction error.
+                }
+            }
+            csub = new NatsChannelSubscription(nsub, 100, logger);
+        }
+        on_error {
+            try { csub.close(); } catch () {
+                # Preserve the startup error.
+            }
+            remove csub;
+        }
         background subscribeLoop();
     }
 
