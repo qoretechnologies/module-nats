@@ -78,6 +78,7 @@ make install
 # Verify Doxygen input validation and uninstall script (qore#9304)
 python3 -I "${MODULE_SRC_DIR}/test/test_check_dox_inputs.py" -v
 python3 -I "${MODULE_SRC_DIR}/test/test_uninstall.py" -v
+python3 -I "${MODULE_SRC_DIR}/test/test_subscription_retry.py" -v
 
 # add Qore user and group
 if ! grep -q "^qore:x:${QORE_GID}" /etc/group; then

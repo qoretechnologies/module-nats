@@ -164,10 +164,17 @@ public class NatsJSPullSubscribeEventDataProvider inherits AbstractDataProvider,
             }
             started = True;
         }
+        # Keep concurrent starts out until any partial subscription has been released.
+        on_error {
+            AutoLock al(m);
+            started = False;
+        }
         # Create subscription synchronously so it's active before this method returns
         string subject = observer_request.subject ?? ">";
         string durable = observer_request.durable;
         nsub = js.pullSubscribe(subject, durable);
+        # Drop the local handle without unsubscribing a durable consumer.
+        on_error { remove nsub; }
         background pullSubscribeLoop();
     }
 

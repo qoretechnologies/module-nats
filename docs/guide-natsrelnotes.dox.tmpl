@@ -4,6 +4,10 @@
 
     @tableofcontents
 
+    @section nats_v1_2_2 nats Module Version 1.2.2
+    - NATS and JetStream event providers now allow a retry after subscription startup fails. They release
+      partial subscriptions and report the original error. A successful start still prevents duplicate subscriptions.
+
     @section nats_v1_2_1 nats Module Version 1.2.1
     - a connection with callbacks can be closed at the end of a program: a callback of the NATS C client that runs
       while \c exit() ends the process, or when %Qore has no free thread number, no longer runs %Qore code on a
