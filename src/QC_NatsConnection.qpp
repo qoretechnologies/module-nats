@@ -199,8 +199,8 @@ hash<NatsMsgInfo> NatsConnection::request(string subject, *binary data, timeout 
 
     @par Example:
     @code{.py}
-NatsSubscription sub = conn.subscribe("events.>");
-*hash<NatsMsgInfo> msg = sub.nextMsg(5s);
+NatsSubscription subscription = conn.subscribe("events.>");
+*hash<NatsMsgInfo> msg = subscription.nextMsg(5s);
     @endcode
 
     @since %nats 1.0
@@ -225,7 +225,7 @@ NatsSubscription NatsConnection::subscribe(string subject) [flags=NAMED_ARGS] {
 
     @par Example:
     @code{.py}
-NatsSubscription sub = conn.queueSubscribe("tasks.>", "workers");
+NatsSubscription subscription = conn.queueSubscribe("tasks.>", "workers");
     @endcode
 
     @since %nats 1.0

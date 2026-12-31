@@ -49,10 +49,10 @@ foreach hash<NatsMsgInfo> msg in (nsub.iterator()) {
 
     @par Example: Multiplexing
     @code{.py}
-auto result = channel_select(
-    {"type": "recv", "channel": sub1.channel()},
-    {"type": "recv", "channel": sub2.channel()},
-);
+auto result = channel_select((
+    {"op": "recv", "channel": sub1.channel()},
+    {"op": "recv", "channel": sub2.channel()},
+));
     @endcode
 
     @since NatsUtil 1.0

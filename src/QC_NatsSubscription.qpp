@@ -32,11 +32,11 @@
     @par Example: Receiving messages
     @code{.py}
 NatsConnection conn("nats://localhost:4222");
-NatsSubscription sub = conn.subscribe("events.>");
-while (*hash<NatsMsgInfo> msg = sub.nextMsg(5s)) {
+NatsSubscription subscription = conn.subscribe("events.>");
+while (*hash<NatsMsgInfo> msg = subscription.nextMsg(5s)) {
     printf("Subject: %s, Data: %y\n", msg.subject, msg.data);
 }
-sub.unsubscribe();
+subscription.unsubscribe();
     @endcode
 
     @note NatsSubscription objects are created by @ref NatsConnection::subscribe(),
@@ -64,7 +64,7 @@ qclass NatsSubscription [arg=QoreNatsSubscription* sub; ns=Qore::Nats; dom=NETWO
 
     @par Example:
     @code{.py}
-*hash<NatsMsgInfo> msg = sub.nextMsg(10s);
+*hash<NatsMsgInfo> msg = subscription.nextMsg(10s);
 if (msg) {
     printf("Got message on %s\n", msg.subject);
 }
@@ -122,7 +122,7 @@ nothing NatsSubscription::unsubscribe() {
 
     @par Example:
     @code{.py}
-sub.autoUnsubscribe(10);  # receive at most 10 messages
+subscription.autoUnsubscribe(10);  # receive at most 10 messages
     @endcode
 
     @since %nats 1.0

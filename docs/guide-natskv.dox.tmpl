@@ -32,7 +32,7 @@ if (entry) {
 int rev3 = kv.update("app.name", binary("NewApp"), rev1);
 
 # List all keys
-list<string> keys = kv.keys();
+list<string> names = kv.keys();
 
 # Get revision history
 list<hash<NatsKVEntry>> hist = kv.history("app.name");

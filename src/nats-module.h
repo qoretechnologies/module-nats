@@ -35,6 +35,20 @@
 
 #include <unistd.h>
 
+#include <atomic>
+
+#ifdef DEBUG
+//! Debug-only: makes NatsThreadRegistration refuse the threads of the C client, as Qore does while exit() ends the
+//! process (see dbg_refuse_thread_registration())
+DLLLOCAL extern std::atomic<bool> nats_debug_refuse_registration;
+
+//! Debug-only: called by the closed callback of a connection when it starts (see dbg_hold_closed_callback())
+DLLLOCAL void nats_debug_closed_callback_begin();
+
+//! Debug-only: called by the closed callback of a connection when it ends (see dbg_hold_closed_callback())
+DLLLOCAL void nats_debug_closed_callback_end();
+#endif
+
 //! The process that created a native NATS object
 /** A child process created with fork() runs only the thread that called fork(): the threads of the C client (its
     library threads, and the read loop, flusher and reconnect threads of each connection) remain in the parent, and
@@ -57,6 +71,56 @@ private:
 /** Called before the module's first call of the C client for a connection, which opens the library
 */
 DLLLOCAL void nats_library_used();
+
+//! Registers a thread of the C client with Qore for the life of the object, unless it is a Qore thread already
+/** Qore refuses the registration while exit() ends the process (see q_register_foreign_thread()) and when no thread
+    number is free: a thread whose registration was refused must not use Qore data, enter a Program or release a
+    value, and the code that uses this class checks it first
+*/
+class NatsThreadRegistration {
+public:
+    DLLLOCAL NatsThreadRegistration() : rc(q_register_foreign_thread()) {
+#ifdef DEBUG
+        if (rc == QFT_OK && nats_debug_refuse_registration.load(std::memory_order_relaxed)) {
+            // as Qore refuses it: the thread was not a Qore thread
+            q_deregister_foreign_thread();
+            rc = QFT_ERROR;
+        }
+#endif
+    }
+
+    DLLLOCAL ~NatsThreadRegistration() {
+        if (rc == QFT_OK) {
+            q_deregister_foreign_thread();
+        }
+    }
+
+    //! Returns true if the thread can use Qore: it was registered here or was a Qore thread before
+    DLLLOCAL explicit operator bool() const {
+        return rc != QFT_ERROR;
+    }
+
+    DLLLOCAL NatsThreadRegistration(const NatsThreadRegistration&) = delete;
+    DLLLOCAL NatsThreadRegistration& operator=(const NatsThreadRegistration&) = delete;
+
+private:
+    int rc;
+};
+
+//! Queues the release of Qore data that a thread of the C client could not do itself (see NatsThreadRegistration)
+/** The release runs on a Qore thread later: when the next connection is made (nats_run_deferred_releases()) or when
+    the module is deleted.  When exit() ends the process, which runs neither, it is left as it is, as the rest of the
+    memory of the process.  Takes no lock and never throws: if the entry cannot be allocated, the data are left as
+    they are.
+
+    @param release the release, called with \a arg; it runs on a Qore thread and sets up the Program and the sandbox
+    of its data itself
+    @param arg the data to release
+*/
+DLLLOCAL void nats_defer_release(void (*release)(void* arg), void* arg) noexcept;
+
+//! Runs the releases that nats_defer_release() queued; called on a Qore thread that holds no lock of the module
+DLLLOCAL void nats_run_deferred_releases();
 
 // Forward declarations
 class QoreNatsConnection;

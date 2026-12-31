@@ -51,10 +51,10 @@ foreach hash<NatsKVEntry> entry in (watch.iterator()) {
 
     @par Example: Multiplexing with channel_select()
     @code{.py}
-auto result = channel_select(
-    {"type": "recv", "channel": watch1.channel()},
-    {"type": "recv", "channel": watch2.channel()},
-);
+auto result = channel_select((
+    {"op": "recv", "channel": watch1.channel()},
+    {"op": "recv", "channel": watch2.channel()},
+));
     @endcode
 
     @since NatsUtil 1.0

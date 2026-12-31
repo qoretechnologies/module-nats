@@ -1,0 +1,282 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+/*
+    Copyright (C) 2026 Qore Technologies, s.r.o., all rights reserved
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+    A connection with callbacks can be closed at the end of a program: the callbacks of the C client run on its own
+    threads, which Qore refuses to register while exit() ends the process; such a thread must not run Qore code or
+    release Qore data, which a Qore thread releases later instead
+*/
+
+%no-child-restrictions
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires QUnit
+%requires FsUtil
+%requires nats
+%requires process
+%requires ./NatsTestServer.qm
+
+%exec-class NatsCloseAtExitTest
+
+#! pushes "released" to its queue when it is destroyed, so a test sees when a closure that holds it is released
+class ReleaseMarker {
+    private {
+        Queue events;
+    }
+
+    constructor(Queue events) {
+        self.events = events;
+    }
+
+    destructor() {
+        events.push("released");
+    }
+}
+
+class NatsCloseAtExitTest inherits QUnit::Test {
+    private {
+        NatsTestServer server;
+        string url;
+
+        #! the time limit of a child process, a guard against a hang, never an expected time
+        const ChildTimeout = 60s;
+        #! the memory limit of a child process in KiB (ulimit -v)
+        const ChildMemoryKiB = 8 * 1024 * 1024;
+        #! the guard of the waits for an event of the C client's threads, never an expected time
+        const EventTimeoutMs = 60000;
+        #! the children of each form of closeExitTest()
+        const Repeats = 25;
+
+        #! the forms of the end of a child in closeExitTest()
+        const ChildForms = {
+            # the connection is closed and the process ends with the object
+            "close": "conn.close();\n",
+            # the connection is closed and the object deleted: the closed callback holds the last reference
+            "close-delete": "conn.close();\ndelete conn;\n",
+            # the object is deleted without a close
+            "delete": "delete conn;\n",
+            # the disconnect callback, which the close calls, closes the connection again, in its own callback
+            "close-in-callback": "close_in_callback = True;\nconn.close();\ndelete conn;\n",
+        };
+    }
+
+    constructor() : Test("NatsCloseAtExitTest", "1.0") {
+        addTestCase("close and exit at once", \closeExitTest());
+        addTestCase("closed callback held until exit", \heldClosedCallbackTest());
+        addTestCase("refused registration of the closed callback", \refusedClosedCallbackTest());
+        addTestCase("refused registration of a microservice", \refusedMicroServiceTest());
+        addTestCase("fork with a release left to the parent", \forkDeferredReleaseTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        server = new NatsTestServer();
+        url = server.url;
+    }
+
+    globalTearDown() {
+        delete server;
+    }
+
+    #! a child closes a connection with callbacks and ends at once with exit(), many times: each exits with 0
+    closeExitTest() {
+        foreach hash<auto> i in (ChildForms.pairIterator()) {
+            string script = "%requires nats\n"
+                "our bool close_in_callback;\n"
+                "our *Nats::NatsConnection conn;\n"
+                "conn = new Nats::NatsConnection(cast<hash<NatsConnectionOptions>>({\n"
+                "    \"url\": " + sprintf("%y", url) + ",\n"
+                "    \"on_closed\": sub () { string s = \"closed\"; },\n"
+                "    \"on_disconnect\": sub () { if (close_in_callback && conn) { conn.close(); } },\n"
+                "    \"on_error\": sub (string err) { string s = err; },\n"
+                "}));\n"
+                + i.value
+                + "exit(0);\n";
+            TmpFile file(NOTHING, ".qr");
+            file.file.write(script);
+            file.file.close();
+            hash<string, int> codes;
+            for (int n = 0; n < Repeats; ++n) {
+                ++codes{runChild(file.path).code};
+            }
+            assertEq({"0": Repeats}, codes, i.key);
+        }
+    }
+
+    #! the closed callback is held until exit() runs; its thread is then refused by Qore, and the release of the
+    #! connection's closures is left to a Qore thread (debug builds only)
+    heldClosedCallbackTest() {
+        checkDebug();
+        string script = "%requires nats\n"
+            "Nats::dbg_hold_closed_callback();\n"
+            "Nats::NatsConnection conn(cast<hash<NatsConnectionOptions>>({\n"
+            "    \"url\": " + sprintf("%y", url) + ",\n"
+            "    \"on_closed\": sub () { string s = \"closed\"; },\n"
+            "}));\n"
+            "conn.close();\n"
+            "delete conn;\n"
+            "exit(0);\n";
+        TmpFile file(NOTHING, ".qr");
+        file.file.write(script);
+        file.file.close();
+        hash<auto> h = runChild(file.path);
+        assertEq(0, h.code);
+        assertRegex("nats debug: process end \\(exit\\): closed callback ended, deferred releases: 1", h.output);
+    }
+
+    #! the closed callback's thread is refused: the callback does not run, and the connection's closures are
+    #! released by the next connection, on a Qore thread (debug builds only)
+    refusedClosedCallbackTest() {
+        checkDebug();
+        Queue events();
+        closeRefused(events);
+        # the callback did not run, and its closure is not released yet
+        assertEq(0, events.size());
+        NatsConnection next(url);
+        assertEq("released", events.get(0));
+        assertEq(0, events.size());
+        next.close();
+    }
+
+    #! a microservice's threads are refused: a request gets an error reply, and the endpoint's handler is released
+    #! by the next connection (debug builds only)
+    refusedMicroServiceTest() {
+        checkDebug();
+        Queue events();
+        int base = waitDeferred(0);
+        {
+            ReleaseMarker marker(events);
+            NatsConnection conn(url);
+            NatsMicroService svc = conn.createMicroService(cast<hash<NatsMicroServiceConfig>>({
+                "name": "close-at-exit",
+                "version": "1.0.0",
+                "endpoint": cast<hash<NatsMicroEndpointConfig>>({
+                    "name": "echo",
+                    "subject": "close-at-exit.echo",
+                    "handler": *data sub (hash<auto> req) {
+                        events.push("handled " + get_class_name(marker));
+                        return req.data;
+                    },
+                }),
+            }));
+            call_function("Nats::dbg_refuse_thread_registration", True);
+            on_exit call_function("Nats::dbg_refuse_thread_registration", False);
+            hash<NatsMsgInfo> reply = conn.request("close-at-exit.echo", binary("hello"), 10s);
+            assertRegex("cannot be handled now", reply.headers."Nats-Service-Error" ?? "");
+            svc.stop();
+            delete svc;
+            conn.close();
+            delete conn;
+        }
+        assertEq(base + 1, waitDeferred(base + 1));
+        call_function("Nats::dbg_refuse_thread_registration", False);
+        assertEq(0, events.size());
+        NatsConnection next(url);
+        assertEq("released", events.get(0));
+        assertEq(0, events.size());
+        next.close();
+    }
+
+    #! a child of fork() ends while a release of its parent is queued: the child exits with 0 and the parent
+    #! releases the data once (debug builds only)
+    forkDeferredReleaseTest() {
+        checkDebug();
+        if (!HAVE_FORK) {
+            testSkip("fork() is not available");
+        }
+        Queue events();
+        closeRefused(events);
+
+        # the child writes its result to a pipe and exits with exit() while it holds the write end open, so the
+        # parent reads until the child has exited
+        hash<PipeInfo> pipe = File::getPipe();
+        flush();
+        int pid = fork();
+        if (!pid) {
+            pipe.read.close();
+            # the release belongs to the parent: nothing is released in the child
+            pipe.write.write(sprintf("child events: %d", events.size()));
+            exit(0);
+        }
+        pipe.write.close();
+        assertGt(0, pid);
+        string result;
+        while (*binary data = pipe.read.readBinary(4096)) {
+            result += data.toString();
+        }
+        assertEq("child events: 0", result);
+
+        NatsConnection next(url);
+        assertEq("released", events.get(0));
+        assertEq(0, events.size());
+        next.close();
+    }
+
+    #! closes a connection whose closed callback holds the last reference to its closures, on a thread of the C client
+    #! that Qore refuses to register; returns when the callback has queued the release
+    private closeRefused(Queue events) {
+        int base = waitDeferred(0);
+        call_function("Nats::dbg_refuse_thread_registration", True);
+        on_exit call_function("Nats::dbg_refuse_thread_registration", False);
+        # the closed callback runs when the object is gone, so that it holds the last reference to the closures
+        call_function("Nats::dbg_hold_closed_callback", False);
+        {
+            on_exit call_function("Nats::dbg_release_closed_callback");
+            ReleaseMarker marker(events);
+            NatsConnection conn(cast<hash<NatsConnectionOptions>>({
+                "url": url,
+                "on_closed": sub () { events.push("closed " + get_class_name(marker)); },
+            }));
+            conn.close();
+            delete conn;
+        }
+        assertEq(base + 1, waitDeferred(base + 1));
+    }
+
+    #! skips the test case if the module is not a debug build, which has the test hooks
+    private checkDebug() {
+        if (!exists_function("Nats::dbg_refuse_thread_registration")) {
+            testSkip("the nats module is not a debug build");
+        }
+    }
+
+    #! waits until the releases queued in this process are at least the given number; returns their number
+    private int waitDeferred(int count) {
+        return call_function("Nats::dbg_wait_deferred_releases", count, EventTimeoutMs);
+    }
+
+    #! runs a script in a child process with a time and a memory limit; returns its exit code and output
+    private hash<auto> runChild(string path) {
+        Process p("/bin/sh", ("-c", sprintf("ulimit -v %d; exec \"$0\" \"$@\"", ChildMemoryKiB), QORE_ARGV[0],
+            "--enable-debug", path), {"env": ENV});
+        if (!p.wait(ChildTimeout)) {
+            p.terminate();
+            p.wait();
+            fail(sprintf("%s did not end within %y", path, ChildTimeout));
+        }
+        return {
+            "code": p.exitCode(),
+            "output": p.readStdout(1024 * 1024) + p.readStderr(1024 * 1024),
+        };
+    }
+}

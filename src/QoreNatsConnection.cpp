@@ -118,6 +118,8 @@ int QoreNatsConnection::setupDialer(ExceptionSink* xsink) {
 }
 
 void QoreNatsConnection::connect(const char* url, ExceptionSink* xsink) {
+    // what threads of the C client could not release, as Qore refused to register them, is released on this thread
+    nats_run_deferred_releases();
     if (cb_ctx) {
         // the reference of the closed callback, which cnats posts once when the connection closes
         cb_ctx->ref();
@@ -177,10 +179,20 @@ void NatsCallbackContext::release() {
     if (prev > 1) {
         return;
     }
+    // the last reference can be released on the cnats callback thread, which is registered with Qore for it
+    NatsThreadRegistration reg;
+    if (!reg) {
+        // the process ends (exit() has begun) or no thread number is free: the closures and the Program are
+        // released by a Qore thread later
+        nats_defer_release([] (void* ctx) { static_cast<NatsCallbackContext*>(ctx)->destroy(); }, this);
+        return;
+    }
+    destroy();
+}
+
+void NatsCallbackContext::destroy() {
     {
-        // the last reference can be released on the cnats callback thread, which is registered with Qore for it;
         // the closures are released under the sandbox of the code that registered them, in their Program
-        QoreForeignThreadHelper fth;
         QoreSandboxCaptureHelper sch(sandbox);
         ExceptionSink xsink;
         {
@@ -864,7 +876,11 @@ void QoreNatsConnection::execCallback(const NatsCallbackContext* ctx, ResolvedCa
         return;
     }
     // Register this (nats.c) thread with the Qore runtime
-    QoreForeignThreadHelper fth;
+    NatsThreadRegistration reg;
+    if (!reg) {
+        // the process ends (exit() has begun) or no thread number is free: the callback cannot run
+        return;
+    }
     // the callback, and the release of anything it leaves behind, runs under the sandbox of the code that
     // registered it
     QoreSandboxCaptureHelper sch(ctx->sandbox);
@@ -897,9 +913,15 @@ void QoreNatsConnection::reconnectHandler(natsConnection* nc, void* closure) {
 
 void QoreNatsConnection::closedHandler(natsConnection* nc, void* closure) {
     NatsCallbackContext* ctx = static_cast<NatsCallbackContext*>(closure);
+#ifdef DEBUG
+    nats_debug_closed_callback_begin();
+#endif
     execCallback(ctx, ctx->on_closed);
     // the closed callback is the last callback of the connection
     ctx->release();
+#ifdef DEBUG
+    nats_debug_closed_callback_end();
+#endif
 }
 
 void QoreNatsConnection::errorHandler(natsConnection* nc, natsSubscription* sub,
@@ -908,7 +930,11 @@ void QoreNatsConnection::errorHandler(natsConnection* nc, natsSubscription* sub,
     if (!ctx->on_error || !ctx->pgm) {
         return;
     }
-    QoreForeignThreadHelper fth;
+    NatsThreadRegistration reg;
+    if (!reg) {
+        // as in execCallback()
+        return;
+    }
     // the callback, and the release of anything it leaves behind, runs under the sandbox of the code that
     // registered it
     QoreSandboxCaptureHelper sch(ctx->sandbox);

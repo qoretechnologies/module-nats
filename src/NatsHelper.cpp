@@ -489,8 +489,13 @@ void NatsSandboxDialer::keepException(ExceptionSink& xsink) {
 
 natsStatus NatsSandboxDialer::connectIntern(natsSock* fd, const char* host, int port) {
     // the reconnect thread of the C client is not a Qore thread; the first connection is made on the Qore thread that
-    // creates the connection, where the helper does nothing
-    QoreForeignThreadHelper fth;
+    // creates the connection, where the registration does nothing
+    NatsThreadRegistration reg;
+    if (!reg) {
+        // the process ends (exit() has begun) or no thread number is free: the sandbox cannot be checked, so the
+        // connection is not made
+        return NATS_NOT_PERMITTED;
+    }
     // the connection is made under the sandbox of the code that created the connection
     QoreSandboxCaptureHelper sch(sandbox);
     ExceptionSink xsink;
