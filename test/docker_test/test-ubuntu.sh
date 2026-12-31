@@ -75,9 +75,14 @@ cmake .. -DCMAKE_BUILD_TYPE=debug -DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX} -DQOR
 make -j${MAKE_JOBS}
 make install
 
-# Verify Doxygen input validation and uninstall script (qore#9304)
+# build documentation (one job per pipeline)
+echo && echo "-- building docs --"
+make -j${MAKE_JOBS} docs
+
+# Verify Doxygen input validation, uninstall script, and subscription retry test (qore#9304, qore#10471)
 python3 -I "${MODULE_SRC_DIR}/test/test_check_dox_inputs.py" -v
 python3 -I "${MODULE_SRC_DIR}/test/test_uninstall.py" -v
+python3 -I "${MODULE_SRC_DIR}/test/test_subscription_retry.py" -v
 
 # add Qore user and group
 groupadd -o -g ${QORE_GID} qore
