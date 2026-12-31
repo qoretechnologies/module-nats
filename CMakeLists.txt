@@ -22,7 +22,7 @@ if (UNIX AND NOT APPLE)
     set(LINUX TRUE)
 endif()
 
-list(APPEND QORE_DOXYGEN_MODULES DataProvider)
+list(APPEND QORE_DOXYGEN_MODULES DataProvider ConnectionProvider)
 find_package(Qore 3.0 REQUIRED)
 
 # Find nats.c library: an installed one is used if it was built with the module's fixes (see

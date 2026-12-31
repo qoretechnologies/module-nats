@@ -48,8 +48,8 @@ if (entry) {
 }
 
 # List all keys
-list<string> keys = kv.keys();
-printf("\nAll keys: %y\n", keys);
+list<string> kv_keys = kv.keys();
+printf("\nAll keys: %y\n", kv_keys);
 
 # Get revision history
 list<hash<NatsKVEntry>> hist = kv.history("app.name");
@@ -70,8 +70,8 @@ kv.purge("app.version");
 printf("Purged app.version\n");
 
 # Remaining keys
-keys = kv.keys();
-printf("Remaining keys: %y\n", keys);
+kv_keys = kv.keys();
+printf("Remaining keys: %y\n", kv_keys);
 
 # Clean up: delete the bucket
 js.deleteKeyValue(bucket_name);

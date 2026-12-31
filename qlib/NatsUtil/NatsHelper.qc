@@ -183,8 +183,7 @@ public class NatsHelper {
         - \c ssl_verify_cert: @ref True "True": verify the server; @ref False "False": do not verify the server;
           not set: the process-wide TLS verification mode applies
 
-        @return the client options for @ref Qore::Nats::NatsConnection::constructor(hash<NatsConnectionOptions>)
-        "NatsConnection::constructor()"
+        @return the client options for @ref Qore::Nats::NatsConnection "NatsConnection::constructor()"
 
         @throw NATS-OPTION-ERROR a TLS option was given with a URL that does not require TLS; \c ssl_verify_cert is
         not a boolean value; only one of \c ssl_cert_path and \c ssl_key_path was given
